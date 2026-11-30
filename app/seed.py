@@ -3,18 +3,23 @@
 python -m app.seed                      companies, permissions, roles, leave types, rules, admin login
 python -m app.seed --demo               the above plus demo logins (password demo123) and demo employees
 python -m app.seed --admin-password X   set the admin password (otherwise a random one is printed once)
+python -m app.seed --data FILE          load real employees, leaves and tickets from a JSON file
+                                        (same layout as seed_data/demo.json, made by convert_leave_tracker.py)
+python -m app.seed --logins             also create the manager, hr1 and hr2 logins with random passwords
+python -m app.seed --logins --logins-password X   the same, all three with password X
 """
 
 import argparse
 import json
 import secrets
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.clock import today
 from app.db import SessionLocal
 from app.models import (
     AirTicket,
@@ -31,7 +36,7 @@ from app.models import (
     RuleSet,
     User,
 )
-from app.rules.leave_rules import DEFAULT_RULES, leave_days
+from app.rules.leave_rules import DEFAULT_RULES, leave_days, open_end
 from app.security import hash_password
 
 COMPANIES = [("SPL", "Sabin Plastic"), ("SSG", "Sabin Signs"), ("TRD", "Trading")]
@@ -164,9 +169,35 @@ def seed_demo(db: Session) -> None:
     if admin is not None and db.scalar(select(Employee.id).limit(1)) is None:
         admin.password_hash = hash_password(DEMO_PASSWORD)
     db.flush()
+    load_data(db, json.loads(DEMO_FILE.read_text(encoding="utf-8")))
+
+
+def seed_logins(db: Session, password: str | None = None) -> dict[str, str]:
+    """Creates the manager, hr1 and hr2 logins that do not exist yet, with the given password or a random one.
+    Returns {username: new password}."""
+    roles = {r.key: r for r in db.scalars(select(Role))}
+    made: dict[str, str] = {}
+    for username, full, email, role in DEMO_USERS:
+        if db.scalar(select(User.id).where(User.username == username)) is None:
+            made[username] = password or secrets.token_urlsafe(9)
+            db.add(
+                User(
+                    username=username,
+                    full_name=full,
+                    email=email,
+                    password_hash=hash_password(made[username]),
+                    role_id=roles[role].id,
+                )
+            )
+    db.flush()
+    return made
+
+
+def load_data(db: Session, data: dict[str, Any]) -> bool:
+    """Loads employees, leaves, renewals and tickets. Does nothing (returns False) if any employee exists,
+    so real and demo data are never mixed."""
     if db.scalar(select(Employee.id).limit(1)) is not None:
-        return  # demo employees already loaded (or real data exists): do not mix
-    data = json.loads(DEMO_FILE.read_text(encoding="utf-8"))
+        return False
     users = {u.full_name: u.id for u in db.scalars(select(User))}
     companies = {c.name: c for c in db.scalars(select(Company))}
     types = {t.code: t for t in db.scalars(select(LeaveType))}
@@ -189,6 +220,7 @@ def seed_demo(db: Session) -> None:
             mobile=x["mobile"],
             email=x["email"],
             status=x["status"].lower(),
+            leaving_date=_d(x.get("leavingDate", "")),
         )
         for doc_type, num, exp in (
             ("passport", "passportNumber", "passportExpiry"),
@@ -205,20 +237,22 @@ def seed_demo(db: Session) -> None:
     manager = users.get("Operations Manager")
     for lv in data["leaves"]:
         e = by_no[lv["empNo"]]
-        start, end = date.fromisoformat(lv["from"]), date.fromisoformat(lv["to"])
+        start, end = date.fromisoformat(lv["from"]), _d(lv.get("to", ""))  # empty "to" = not back yet
         decided = lv["status"] in ("approved", "rejected")
+        imported = lv.get("source") == "excel"  # from the old sheet: nobody in the app recorded or approved it
         db.add(
             LeaveRequest(
                 employee_id=e.id,
                 leave_type_id=types[lv["type"]].id,
                 start_date=start,
                 end_date=end,
-                days=leave_days(start, end),
+                days=leave_days(start, end or open_end(start, today())),
                 status=lv["status"],
                 reason=lv.get("reason", ""),
-                requested_by=hr1,
-                decided_by=manager if decided else None,
-                decision_note="Imported from the HR sheet" if lv.get("source") == "excel" else "",
+                requested_by=None if imported else hr1,
+                decided_by=manager if decided and not imported else None,
+                decided_at=datetime.now(UTC) if decided else None,
+                decision_note="Imported from the HR sheet" if imported else "",
             )
         )
     for r in data["renewals"]:
@@ -248,6 +282,7 @@ def seed_demo(db: Session) -> None:
             )
         )
     db.flush()
+    return True
 
 
 def run(db: Session, demo: bool, admin_password: str | None = None) -> str | None:
@@ -259,18 +294,36 @@ def run(db: Session, demo: bool, admin_password: str | None = None) -> str | Non
     return generated
 
 
-def main() -> None:
+def main() -> None:  # pragma: no cover - thin command line wrapper, run() is tested
     ap = argparse.ArgumentParser(description="Load starting data into the HR database.")
     ap.add_argument("--demo", action="store_true", help="also load demo logins and demo employees")
     ap.add_argument("--admin-password", help="password for the 'admin' login")
+    ap.add_argument("--data", type=Path, help="JSON file with real employees, leaves and tickets")
+    ap.add_argument("--logins", action="store_true", help="create manager, hr1 and hr2 with random passwords")
+    ap.add_argument("--logins-password", help="password for manager, hr1 and hr2 instead of random ones")
     args = ap.parse_args()
+    if args.demo and args.data:
+        ap.error("use --demo or --data, not both")
     with SessionLocal() as db:
         generated = run(db, args.demo, args.admin_password)
+        made = seed_logins(db, args.logins_password) if args.logins and not args.demo else {}
+        loaded = None
+        if args.data:
+            data = json.loads(args.data.read_text(encoding="utf-8"))
+            loaded = load_data(db, data)
+        db.commit()
     print("Seed done.")  # noqa: T201
     if args.demo:
         print("Demo logins: admin, manager, hr1, hr2 (password demo123).")  # noqa: T201
     elif generated:
         print(f"Admin login created. Username: admin  Password: {generated}  (shown once, change it after signing in)")  # noqa: T201
+    for user, pw in made.items():
+        print(f"Login created. Username: {user}  Password: {pw}  (shown once)")  # noqa: T201
+    if loaded is True:
+        counts = ", ".join(f"{len(data[k])} {k}" for k in ("employees", "leaves", "tickets"))
+        print(f"Loaded {counts}.")  # noqa: T201
+    elif loaded is False:
+        print("Not loaded: the database already has employees. Reset it first (see README).")  # noqa: T201
 
 
 if __name__ == "__main__":

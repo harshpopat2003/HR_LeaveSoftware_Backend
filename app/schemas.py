@@ -11,7 +11,7 @@ from app.rules.leave_rules import RulesConfig
 T = TypeVar("T")
 
 DocTypeIn = Literal["passport", "emirates_id", "visit_visa"]
-Category = Literal["A", "B"]
+Category = Literal["A", "B", "C"]
 EmployeeStatus = Literal["active", "inactive", "left"]
 LeaveStatus = Literal["pending", "approved", "rejected", "cancelled"]
 
@@ -276,7 +276,7 @@ class LeaveBrief(Camel):
     id: int
     leave_type: str
     start_date: date
-    end_date: date
+    end_date: date | None
     days: int
     status: str
 
@@ -345,7 +345,7 @@ class LeaveIn(CamelIn):
     employee_id: int
     leave_type: str = Field(min_length=1, max_length=30)
     start_date: date
-    end_date: date
+    end_date: date | None = None  # empty = not back yet; add it later
     reason: str = Field("", max_length=2000)
 
 
@@ -385,7 +385,7 @@ class LeaveOut(Camel):
     leave_type: str
     leave_type_name: str
     start_date: date
-    end_date: date
+    end_date: date | None
     days: int
     status: str
     reason: str

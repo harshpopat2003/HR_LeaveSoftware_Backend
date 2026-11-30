@@ -6,7 +6,7 @@ import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
@@ -55,7 +55,7 @@ def test_department_must_belong_to_same_company(db: Session, emp) -> None:
 @pytest.mark.parametrize(
     ("sql", "constraint"),
     [
-        ("UPDATE employees SET category = 'C'", "ck_employees_category"),
+        ("UPDATE employees SET category = 'D'", "ck_employees_category"),
         ("UPDATE employees SET status = 'gone'", "ck_employees_status"),
         ("UPDATE employees SET leaving_date = '1990-01-01'", "ck_employees_leaving_after_joining"),
         ("UPDATE leave_requests SET end_date = start_date - 1", "ck_leave_requests_dates"),
@@ -117,7 +117,7 @@ def test_employee_with_leaves_cannot_be_deleted(db: Session, emp) -> None:
 def test_health(client: TestClient) -> None:
     assert client.get("/api/v1/health").json()["status"] == "ok"
     r = client.get("/api/v1/health/ready").json()
-    assert r["status"] == "ready" and r["migration"] == "0001"
+    assert r["status"] == "ready" and r["migration"] == "0003"
 
 
 def test_security_headers_and_cors(client: TestClient) -> None:
@@ -158,3 +158,54 @@ def test_production_refuses_dev_secret() -> None:
         Settings(cookie_secure=True, jwt_secret="short").check_production()
     Settings(cookie_secure=True, jwt_secret="x" * 40).check_production()
     Settings(cookie_secure=False).check_production()
+
+
+def test_seed_real_data_and_logins(db: Session) -> None:
+    from app import seed
+    from app.models import AirTicket, Employee, LeaveRequest, User
+
+    # the demo data is already loaded, so real data is refused (never mixed)
+    assert seed.load_data(db, {"employees": [], "leaves": [], "renewals": [], "tickets": []}) is False
+    for model in (AirTicket, LeaveRequest, Employee):
+        db.execute(delete(model))
+    db.execute(delete(User).where(User.username.in_(["manager", "hr1"])))
+    data = {
+        "employees": [
+            {
+                "empNo": "SPW900",
+                "company": "Sabin Plastic",
+                "firstName": "Real",
+                "lastName": "Person",
+                "gender": "",
+                "department": "Not set",
+                "designation": "",
+                "category": "B",
+                "joiningDate": "2021-03-01",
+                "ticketEligible": True,
+                "mobile": "",
+                "email": "",
+                "nationality": "",
+                "status": "Active",
+            }
+        ],
+        "leaves": [
+            {
+                "empNo": "SPW900",
+                "type": "annual",
+                "from": "2024-02-13",
+                "to": "2024-02-16",
+                "status": "approved",
+                "reason": "",
+                "source": "excel",
+            }
+        ],
+        "renewals": [],
+        "tickets": [{"empNo": "SPW900", "issuedOn": "2024-02-13", "destination": "", "note": "x", "by": ""}],
+    }
+    assert seed.load_data(db, data) is True
+    lv = db.scalars(select(LeaveRequest)).one()
+    assert (lv.days, lv.status, lv.decision_note) == (4, "approved", "Imported from the HR sheet")
+    assert lv.decided_at is not None
+    made = seed.seed_logins(db, "demo123")
+    assert made == {"manager": "demo123", "hr1": "demo123"}
+    assert seed.seed_logins(db) == {}

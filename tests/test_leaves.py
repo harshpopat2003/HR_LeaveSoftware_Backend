@@ -305,3 +305,53 @@ def test_race_between_two_requests_returns_409(client: TestClient, as_hr: dict[s
     body = {"employeeId": e.id, "leaveType": "other", "startDate": "2027-01-01", "endDate": "2027-01-02"}
     r = client.post("/api/v1/leaves", json=body, headers=as_hr)
     assert r.status_code == 409 and "overlaps" in r.json()["error"]["message"]
+
+
+def test_leave_without_return_date(
+    client: TestClient, as_hr: dict[str, str], as_manager: dict[str, str], emp, db: Session
+) -> None:
+    from app.models import Employee
+
+    busy = select(LeaveRequest.employee_id).where(LeaveRequest.end_date >= date(2026, 10, 1))
+    e = db.scalar(select(Employee).where(Employee.status == "active", Employee.id.not_in(busy)).limit(1))
+    assert e is not None
+    body = {"employeeId": e.id, "leaveType": "annual", "startDate": "2026-11-23"}
+    pre = client.post("/api/v1/leaves/preview", json=body, headers=as_hr).json()
+    assert pre["ok"] is True and pre["days"] == 5  # 23 to 27 Nov (today) so far
+    r = client.post("/api/v1/leaves", json=body, headers=as_hr)
+    assert r.status_code == 201, r.text
+    lv = r.json()["leave"]
+    assert lv["endDate"] is None and lv["days"] == 5
+
+    # nothing later can be added while the employee is not back
+    later = client.post(
+        "/api/v1/leaves",
+        json={**body, "startDate": "2027-01-10", "endDate": "2027-01-12"},
+        headers=as_hr,
+    )
+    assert later.status_code == 422 and "not back yet" in later.text
+    other = db.scalar(select(Employee).join(LeaveRequest).where(LeaveRequest.start_date > date(2026, 12, 1)).limit(1))
+    assert other is not None
+    before = client.post(
+        "/api/v1/leaves/preview",
+        json={"employeeId": other.id, "leaveType": "annual", "startDate": "2026-11-30"},
+        headers=as_hr,
+    ).json()
+    assert before["ok"] is False and "Give a return date" in before["errors"][0]
+
+    # shown as on leave today
+    assert client.post(f"/api/v1/leaves/{lv['id']}/approve", json={}, headers=as_manager).status_code == 200
+    away = client.get("/api/v1/dashboard/on-leave", headers=as_manager).json()
+    assert any(x["id"] == lv["id"] and x["endDate"] is None for x in away)
+    assert client.get("/api/v1/dashboard", headers=as_manager).status_code == 200
+
+    # approved leave: only the return date can be added
+    url = f"/api/v1/leaves/{lv['id']}"
+    assert client.patch(url, json={"startDate": "2026-11-24"}, headers=as_hr).status_code == 409
+    assert client.patch(f"/api/v1/leaves/{lv['id']}", json={"endDate": None}, headers=as_hr).status_code == 422
+    done = client.patch(f"/api/v1/leaves/{lv['id']}", json={"endDate": "2026-12-05"}, headers=as_hr)
+    assert done.status_code == 200, done.text
+    saved = done.json()["leave"]
+    assert (saved["endDate"], saved["days"], saved["status"]) == ("2026-12-05", 13, "approved")
+    # once it has a return date, the approved leave is locked again
+    assert client.patch(f"/api/v1/leaves/{lv['id']}", json={"endDate": "2026-12-06"}, headers=as_hr).status_code == 409

@@ -3,6 +3,7 @@
 from datetime import date
 
 from app import schemas as S
+from app.clock import today
 from app.models import AirTicket, Company, DocumentRenewal, Employee, EmployeeDocument, LeaveRequest, User
 from app.rules import leave_rules as R
 from app.services.rules import RulesCache
@@ -78,7 +79,7 @@ def leave_out(lv: LeaveRequest) -> S.LeaveOut:
         leave_type_name=lv.leave_type.name,
         start_date=lv.start_date,
         end_date=lv.end_date,
-        days=lv.days,
+        days=_days(lv),
         status=lv.status,
         reason=lv.reason,
         decided_by=lv.decider.full_name if lv.decider else None,
@@ -95,12 +96,24 @@ def leave_brief(lv: R.LeaveFacts | LeaveRequest, days: int | None = None) -> S.L
             leave_type=lv.leave_type.code,
             start_date=lv.start_date,
             end_date=lv.end_date,
-            days=lv.days,
+            days=_days(lv),
             status=lv.status,
         )
     return S.LeaveBrief(
-        id=lv.id or 0, leave_type=lv.type_code, start_date=lv.start, end_date=lv.end, days=days or 0, status=lv.status
+        id=lv.id or 0,
+        leave_type=lv.type_code,
+        start_date=lv.start,
+        end_date=None if lv.open else lv.end,
+        days=days or 0,
+        status=lv.status,
     )
+
+
+def _days(lv: LeaveRequest) -> int:
+    """Stored days, or for a leave with no return date yet, the days up to today."""
+    if lv.end_date is not None:
+        return lv.days
+    return R.leave_days(lv.start_date, R.open_end(lv.start_date, today()))
 
 
 def balance_out(b: R.Balance) -> S.BalanceOut:

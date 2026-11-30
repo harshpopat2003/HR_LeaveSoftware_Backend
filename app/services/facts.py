@@ -8,6 +8,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.clock import today
 from app.models import AirTicket, Employee, LeaveAdjustment, LeaveRequest, LeaveType
 from app.rules import leave_rules as R
 from app.services.rules import RulesCache
@@ -44,8 +45,9 @@ def load(
             .join(LeaveType, LeaveType.id == LeaveRequest.leave_type_id)
             .where(LeaveRequest.employee_id.in_(ids))
         )
+        t = today()
         for lid, eid, code, s, e, st in rows:
-            out[eid].leaves.append(R.LeaveFacts(code, s, e, st, lid))
+            out[eid].leaves.append(R.LeaveFacts(code, s, e or R.open_end(s, t), st, lid, open=e is None))
     if adjustments:
         rows2 = db.execute(
             select(LeaveAdjustment.employee_id, LeaveType.code, LeaveAdjustment.days, LeaveAdjustment.effective_date)

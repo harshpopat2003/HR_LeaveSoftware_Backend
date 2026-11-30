@@ -19,16 +19,25 @@ DOC_TYPES: tuple[DocType, ...] = ("passport", "emirates_id", "visit_visa")
 DOC_LABEL: dict[str, str] = {"passport": "Passport", "emirates_id": "Emirates ID", "visit_visa": "Visit visa"}
 
 
+# A = executives (SPE), B = workers (SPW), C = house help (SPP). C has the same leave rules as B.
+CATEGORY_LABEL = {"A": "Executives", "B": "Workers", "C": "House help"}
+
+
 class TicketCycle(BaseModel):
     A: int = Field(1, ge=1, le=5)
     B: int = Field(2, ge=1, le=5)
+    C: int = Field(2, ge=1, le=5)
+
+    def for_category(self, category: str) -> int:
+        return int(getattr(self, category))
 
 
 class TicketDefault(BaseModel):
     """Whether a new employee of each category starts as ticket-eligible (the form's default tick)."""
 
-    A: bool = False
+    A: bool = True
     B: bool = True
+    C: bool = True
 
 
 class RulesConfig(BaseModel):
@@ -72,6 +81,7 @@ class LeaveFacts:
     end: date
     status: str  # pending / approved / rejected / cancelled
     id: int | None = None
+    open: bool = False  # no return date yet; end is then today (or the start if later)
 
 
 @dataclass(frozen=True)
@@ -88,6 +98,11 @@ def add_years(d: date, n: int) -> date:
         return d.replace(year=d.year + n)
     except ValueError:
         return d.replace(year=d.year + n, day=28)
+
+
+def open_end(start: date, today: date) -> date:
+    """End used for a leave with no return date yet: counted up to today."""
+    return max(start, today)
 
 
 def leave_days(start: date, end: date, rules: RulesConfig = DEFAULT_RULES) -> int:
@@ -246,9 +261,11 @@ def validate_leave(
     if errors:
         return Validation(False, errors, warnings, days)
     live = [lv for lv in others if lv.id != exclude_id and lv.status in ("pending", "approved")]
-    clash = next((lv for lv in live if not (end < lv.start or start > lv.end)), None)
+    # a leave with no return date blocks every later day until the return date is added
+    clash = next((lv for lv in live if not (end < lv.start or (start > lv.end and not lv.open))), None)
     if clash:
-        errors.append(f"Overlaps another leave ({clash.start.isoformat()} to {clash.end.isoformat()}).")
+        until = "not back yet" if clash.open else f"to {clash.end.isoformat()}"
+        errors.append(f"Overlaps another leave ({clash.start.isoformat()} {until}).")
     bal = next((b for b in balances(emp, live, start, rules, adjustments) if b.type_code == type_code), None)
     if bal is not None:
         left = bal.remaining - bal.pending
@@ -275,7 +292,7 @@ class TicketInfo:
 def ticket_info(emp: EmpFacts, issued: list[date], today: date, rules: RulesConfig = DEFAULT_RULES) -> TicketInfo:
     """Next ticket: counts from the last ticket actually issued (an early ticket moves the next one later),
     or from the joining date if none was issued yet (then: the next anniversary of joining)."""
-    cycle = rules.ticketCycleYears.A if emp.category == "A" else rules.ticketCycleYears.B
+    cycle = rules.ticketCycleYears.for_category(emp.category)
     last = max(issued) if issued else None
     if not emp.ticket_eligible:
         return TicketInfo(False, cycle, None, False, False, last, len(issued))
@@ -301,7 +318,7 @@ class TicketHistoryRow:
 def ticket_history(emp: EmpFacts, issued: list[date], rules: RulesConfig = DEFAULT_RULES) -> list[TicketHistoryRow]:
     """Each issued ticket (newest first) with the date it was scheduled for and whether it was given early.
     For long-serving staff the first ticket on record is not their first ever, so it has no scheduled date."""
-    cycle = rules.ticketCycleYears.A if emp.category == "A" else rules.ticketCycleYears.B
+    cycle = rules.ticketCycleYears.for_category(emp.category)
     out: list[TicketHistoryRow] = []
     anchor = emp.joining_date
     for i, d in enumerate(sorted(issued)):

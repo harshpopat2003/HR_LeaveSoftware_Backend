@@ -3,7 +3,7 @@
 from collections import Counter
 from datetime import date, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app import schemas as S
@@ -48,7 +48,7 @@ def _band(e: Employee, t: date) -> str:
 
 def _on_leave(db: Session, companies: list[int] | None, on: date) -> list[LeaveRequest]:
     stmt = leaves.list_stmt(companies, status="approved").where(
-        LeaveRequest.start_date <= on, LeaveRequest.end_date >= on
+        LeaveRequest.start_date <= on, or_(LeaveRequest.end_date >= on, LeaveRequest.end_date.is_(None))
     )
     return list(db.scalars(stmt.order_by(LeaveRequest.start_date)).unique())
 
@@ -74,7 +74,7 @@ def build(db: Session, companies: list[int] | None, company_id: int | None) -> S
         me = _month_end(ms)
         c: Counter[str] = Counter()
         for s, e, code, cid in rows:
-            c[code] += R.overlap_days(s, e, ms, me, rules.get(cid))
+            c[code] += R.overlap_days(s, e or R.open_end(s, t), ms, me, rules.get(cid))
         months.append(
             {
                 "month": ms.strftime("%Y-%m"),
@@ -92,7 +92,7 @@ def build(db: Session, companies: list[int] | None, company_id: int | None) -> S
     by_type: Counter[str] = Counter()
     names: dict[str, str] = {}
     for s, e, code, name, cid in yr_rows:
-        by_type[code] += R.overlap_days(s, e, yr_start, yr_end, rules.get(cid))
+        by_type[code] += R.overlap_days(s, e or R.open_end(s, t), yr_start, yr_end, rules.get(cid))
         names[code] = name
 
     upcoming = list(
@@ -126,7 +126,8 @@ def build(db: Session, companies: list[int] | None, company_id: int | None) -> S
         by_company=[S.Slice(key=str(c.id), label=c.name, value=comp_count[c.id]) for c in db.scalars(comp_q)],
         by_department=[S.Slice(key=k, label=k, value=v) for k, v in sorted(dept.items(), key=lambda x: (-x[1], x[0]))],
         by_category=[
-            S.Slice(key=k, label=f"Category {k}", value=sum(1 for e in emps if e.category == k)) for k in ("A", "B")
+            S.Slice(key=k, label=f"{k}: {R.CATEGORY_LABEL[k]}", value=sum(1 for e in emps if e.category == k))
+            for k in ("A", "B", "C")
         ],
         by_status=[
             S.Slice(key="on_leave", label="On leave today", value=len({lv.employee_id for lv in on_leave})),

@@ -3,12 +3,12 @@
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import schemas as S
-from app.clock import now_utc
+from app.clock import now_utc, today
 from app.deps import Principal, ensure_company
 from app.errors import conflict, invalid, not_found
 from app.models import Employee, LeaveAdjustment, LeaveRequest, LeaveType
@@ -33,12 +33,26 @@ def get(db: Session, p: Principal, leave_id: int) -> LeaveRequest:
 
 
 def validate(
-    db: Session, e: Employee, code: str, start: date, end: date, exclude_id: int | None = None
+    db: Session, e: Employee, code: str, start: date, end: date | None, exclude_id: int | None = None
 ) -> R.Validation:
+    """An empty end means the employee is not back yet: checked as if the leave ran until today."""
     rules = for_company(db, e.company_id)
     b = facts.load(db, [e.id], tickets=False)[e.id]
-    v = R.validate_leave(facts.emp_facts(e), code, start, end, b.leaves, rules, b.adjustments, exclude_id)
-    if e.leaving_date and end > e.leaving_date:
+    eff = end or R.open_end(start, today())
+    v = R.validate_leave(facts.emp_facts(e), code, start, eff, b.leaves, rules, b.adjustments, exclude_id)
+    if end is None:
+        later = next(
+            (
+                lv
+                for lv in b.leaves
+                if lv.id != exclude_id and lv.status in ("pending", "approved") and lv.start > start
+            ),
+            None,
+        )
+        if later is not None:
+            v.errors.append(f"There is a later leave from {later.start.isoformat()}. Give a return date before it.")
+            v.ok = False
+    if e.leaving_date and eff > e.leaving_date and end is not None:
         v.errors.append("The leave ends after the employee's leaving date.")
         v.ok = False
     if e.status != "active":
@@ -81,10 +95,13 @@ def create(db: Session, p: Principal, e: Employee, body: S.LeaveIn) -> tuple[Lea
 
 
 def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> tuple[LeaveRequest, list[str]]:
-    if lv.status != "pending":
-        raise conflict(f"Only pending leaves can be edited. This leave is {lv.status}.")
     changes = body.model_dump(exclude_unset=True)
-    for k in ("leave_type", "start_date", "end_date"):
+    adding_return = lv.status == "approved" and lv.end_date is None and set(changes) <= {"end_date", "reason"}
+    if lv.status != "pending" and not adding_return:
+        raise conflict(f"Only pending leaves can be edited. This leave is {lv.status}.")
+    if adding_return and changes.get("end_date") is None and "end_date" in changes:
+        raise invalid("Give the return date.", {"field": "end_date"})
+    for k in ("leave_type", "start_date"):
         if k in changes and changes[k] is None:
             raise invalid(f"{k} cannot be empty.", {"field": k})
     before = audit.snap(lv)
@@ -165,7 +182,7 @@ def list_stmt(
     if type_code:
         stmt = stmt.join(LeaveType, LeaveType.id == LeaveRequest.leave_type_id).where(LeaveType.code == type_code)
     if date_from:
-        stmt = stmt.where(LeaveRequest.end_date >= date_from)
+        stmt = stmt.where(or_(LeaveRequest.end_date >= date_from, LeaveRequest.end_date.is_(None)))
     if date_to:
         stmt = stmt.where(LeaveRequest.start_date <= date_to)
     return stmt

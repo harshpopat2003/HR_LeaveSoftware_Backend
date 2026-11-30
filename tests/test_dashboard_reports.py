@@ -16,7 +16,7 @@ def test_dashboard_all_companies(client: TestClient, as_manager: dict[str, str])
     }
     assert {s["label"]: s["value"] for s in d["byCompany"]} == {"Sabin Plastic": 9, "Sabin Signs": 7, "Trading": 7}
     assert sum(s["value"] for s in d["byDepartment"]) == 23
-    assert {s["key"]: s["value"] for s in d["byCategory"]} == {"A": 11, "B": 12}
+    assert {s["key"]: s["value"] for s in d["byCategory"]} == {"A": 11, "B": 12, "C": 0}
     assert sum(s["value"] for s in d["serviceBands"]) == 23
     assert len(d["leaveByMonth"]) == 12 and d["leaveByMonth"][-1]["month"] == "2026-11"
     assert {s["key"] for s in d["documentsByLevel"]} == {"expired", "urgent", "soon"}

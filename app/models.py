@@ -86,7 +86,7 @@ class Employee(Tracked, Base):
             name="fk_employees_department_same_company",
             ondelete="RESTRICT",
         ),
-        CheckConstraint("category IN ('A', 'B')", name="ck_employees_category"),
+        CheckConstraint("category IN ('A', 'B', 'C')", name="ck_employees_category"),
         CheckConstraint(_in("status", EMPLOYEE_STATUSES), name="ck_employees_status"),
         CheckConstraint(
             "leaving_date IS NULL OR leaving_date >= joining_date", name="ck_employees_leaving_after_joining"
@@ -190,7 +190,7 @@ class LeaveRequest(Tracked, Base):
         BigInteger, ForeignKey("leave_types.id", ondelete="RESTRICT"), nullable=False
     )
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
-    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date | None] = mapped_column(Date)  # empty = not back yet
     days: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="pending")
     reason: Mapped[str] = mapped_column(Text, nullable=False, server_default="")

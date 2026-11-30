@@ -4,7 +4,7 @@ FastAPI and PostgreSQL API for Sabin Plastic, Sabin Signs and Trading: employees
 passports, Emirates IDs and visit visas, company air tickets, the dashboard, reports, logins, roles and rules.
 
 - 18 tables, 72 endpoints under `/api/v1`, interactive docs at `/api/v1/docs`.
-- 159 tests run against a real PostgreSQL database. Coverage is 99%. ruff and mypy are clean.
+- 161 tests run against a real PostgreSQL database. Coverage is 99%. ruff and mypy are clean.
 
 ## Folder layout
 
@@ -87,6 +87,29 @@ Run these in the WSL terminal, inside the `backend` folder.
 
 Every time you open a new WSL terminal: `sudo service postgresql start`, then `conda activate hr-backend`.
 
+## Loading the real data (instead of the demo data)
+
+The real employees and leave come from the old Excel tracker. `import/convert_leave_tracker.py` (in the
+`HR_LeaveSoftware` folder, outside both repos, so no employee data goes to GitHub) turns the LEAVE sheet,
+2020 onward, into `import/real_data_2020.json`.
+
+To wipe the database and load the real data:
+
+```bash
+alembic downgrade base          # removes every table and all data, demo data included
+alembic upgrade head
+python -m app.seed --admin-password "choose one" --logins --data ../import/real_data_2020.json
+```
+
+`--logins` creates `manager`, `hr1` and `hr2` with random passwords, printed once. Write them down, or add
+`--logins-password "..."` to give all three the same password. The
+admin can reset them later on the Users page. `--data` refuses to load into a database that already has
+employees, so demo and real data never mix.
+
+To convert the sheet again (after fixing it in Excel):
+`python ../import/convert_leave_tracker.py "Consolidated Leave Tracker FY15-FY26.xlsx" ../import/real_data_2020.json`
+(needs `openpyxl`, which is in requirements-dev.txt; run `conda env update -f environment.yml --prune` once).
+
 ## Running the tests
 
 ```bash
@@ -113,7 +136,9 @@ of them. The Manager and HR roles can be changed on the Roles screen, and new ro
 three. Every list takes `company_id` (one company) and also stays inside the companies the user may see.
 Records of other companies answer 404.
 
-**Leave.** New leave is `pending` until a manager approves or rejects it. A rejection needs a note. Only pending
+**Leave.** New leave is `pending` until a manager approves or rejects it. The end date can be left empty when
+the employee is not back yet: the leave then counts up to today, blocks any later leave, and the return date
+can be added afterwards, even after approval. A rejection needs a note. Only pending
 leave can be edited. Pending or approved leave can be cancelled. Balances are calculated from the leave
 records and adjustments every time, so they are never out of date. The database itself refuses two pending
 or approved leaves of one employee on overlapping dates.

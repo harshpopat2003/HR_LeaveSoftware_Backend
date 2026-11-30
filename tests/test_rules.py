@@ -177,3 +177,13 @@ def test_rules_config_rejects_bad_values() -> None:
     with pytest.raises(ValidationError):
         R.RulesConfig.model_validate({"unknownField": 1})
     assert R.RulesConfig.model_validate(R.DEFAULT_RULES.model_dump()) == R.DEFAULT_RULES
+
+
+def test_category_c_works_like_b() -> None:
+    c = R.EmpFacts("C", date(2020, 1, 10), ticket_eligible=True)
+    b = R.EmpFacts("B", date(2020, 1, 10), ticket_eligible=True)
+    today = date(2026, 11, 27)
+    assert R.ticket_info(c, [date(2025, 3, 1)], today).next_due == date(2027, 3, 1)
+    assert R.annual_period(c, today) == R.annual_period(b, today)
+    assert R.annual_entitlement(c, R.annual_period(c, today), today) == 60
+    assert R.CATEGORY_LABEL["C"] == "House help"

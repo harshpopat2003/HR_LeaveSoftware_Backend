@@ -74,7 +74,7 @@ def test_create_rejects_bad_input(client: TestClient, as_hr: dict[str, str], db:
     assert dup.status_code == 409 and "already used" in dup.json()["error"]["message"]
     wrong_dept = client.post(url, json=new_employee(db, departmentId=_dept(db, "SSG", "Production")), headers=as_hr)
     assert wrong_dept.status_code == 422 and "department" in wrong_dept.json()["error"]["message"]
-    assert client.post(url, json=new_employee(db, category="C"), headers=as_hr).status_code == 422
+    assert client.post(url, json=new_employee(db, category="D"), headers=as_hr).status_code == 422
     assert client.post(url, json=new_employee(db, firstName=""), headers=as_hr).status_code == 422
     assert client.post(url, json=new_employee(db, email="not-an-email"), headers=as_hr).status_code == 422
     assert client.post(url, json=new_employee(db, empNo="bad no!"), headers=as_hr).status_code == 422

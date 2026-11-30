@@ -17,7 +17,7 @@ def list_employees(
     company_id: int | None = None,
     q: str | None = Query(None, max_length=100),
     department_id: int | None = None,
-    category: str | None = Query(None, pattern="^[AB]$"),
+    category: str | None = Query(None, pattern="^[ABC]$"),
     status: str | None = Query(None, pattern="^(active|inactive|left)$"),
     sort: str = Query("emp_no", pattern="^-?(emp_no|name|joining_date|department)$"),
     pp: PageParams = Depends(paging),
