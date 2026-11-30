@@ -209,3 +209,19 @@ def test_seed_real_data_and_logins(db: Session) -> None:
     made = seed.seed_logins(db, "demo123")
     assert made == {"manager": "demo123", "hr1": "demo123"}
     assert seed.seed_logins(db) == {}
+
+
+def test_hosted_database_url_gets_psycopg_driver() -> None:
+    from app.config import Settings
+
+    for given in ("postgresql://u:p@h:5432/db", "postgres://u:p@h:5432/db", "postgresql+psycopg://u:p@h:5432/db"):
+        assert Settings(database_url=given).database_url == "postgresql+psycopg://u:p@h:5432/db"
+
+
+def test_audit_ip_from_forwarded_header(client: TestClient, as_hr: dict[str, str], db: Session) -> None:
+    e = db.scalars(select(Employee).limit(1)).one()
+    headers = {**as_hr, "X-Forwarded-For": "203.0.113.7, 10.0.0.1"}
+    r = client.patch(f"/api/v1/employees/{e.id}", json={"designation": "Checked"}, headers=headers)
+    assert r.status_code == 200, r.text
+    last = db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(1)).one()
+    assert last.ip == "203.0.113.7"

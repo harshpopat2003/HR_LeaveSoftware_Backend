@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_SECRET = "dev-only-secret-change-me-in-production-please-0123456789"
@@ -21,6 +22,15 @@ class Settings(BaseSettings):
     timezone: str = "Asia/Dubai"
     max_failed_logins: int = 5
     lockout_minutes: int = 15
+
+    @field_validator("database_url", "test_database_url")
+    @classmethod
+    def use_psycopg_driver(cls, v: str) -> str:
+        """Hosts such as Railway give 'postgresql://' or 'postgres://'; SQLAlchemy needs the psycopg driver named."""
+        for prefix in ("postgresql://", "postgres://"):
+            if v.startswith(prefix):
+                return "postgresql+psycopg://" + v[len(prefix) :]
+        return v
 
     def check_production(self) -> None:
         """With HTTPS cookies on (production), refuse to start with the development secret."""

@@ -33,8 +33,10 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def request_context(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
-        # Behind Cloudflare the visitor's address is in CF-Connecting-IP.
-        ip = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "")
+        # Behind Cloudflare the visitor's address is in CF-Connecting-IP; behind a host's proxy (Railway)
+        # it is the first entry of X-Forwarded-For.
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        ip = request.headers.get("cf-connecting-ip") or forwarded or (request.client.host if request.client else "")
         token = client_ip.set(ip)
         try:
             response = await call_next(request)
