@@ -1,0 +1,154 @@
+from fastapi import APIRouter, Depends, Query, Response
+from sqlalchemy.orm import Session
+
+from app import schemas as S
+from app.clock import today
+from app.db import get_db
+from app.deps import Principal, require
+from app.errors import forbidden
+from app.services import employees as emp_svc
+from app.services import present
+from app.services import visas as svc
+from app.services.rules import RulesCache
+
+router = APIRouter(tags=["visas"])
+MANAGE = "visas.manage"
+
+
+# ---------------------------------------------------------------- visit visas
+@router.get("/visit-visas", response_model=list[S.VisitVisaOut])
+def list_visit_visas(
+    stage: str | None = Query("open", pattern="^(open|converted|cancelled|all)$"),
+    q: str | None = Query(None, max_length=100),
+    p: Principal = Depends(require(MANAGE)),
+    db: Session = Depends(get_db),
+) -> list[S.VisitVisaOut]:
+    t = today()
+    return [svc.visit_out(v, t) for v in svc.list_visits(db, None if stage == "all" else stage, q)]
+
+
+@router.get("/visit-visas/next-code", response_model=S.NextCode)
+def next_visit_code(p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)) -> S.NextCode:
+    return S.NextCode(code=svc.next_visit_code(db))
+
+
+@router.post("/visit-visas", response_model=S.VisitVisaOut, status_code=201)
+def create_visit_visa(
+    body: S.VisitVisaIn, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
+) -> S.VisitVisaOut:
+    v = svc.create_visit(db, p, body)
+    db.commit()
+    return svc.visit_out(v, today())
+
+
+@router.get("/visit-visas/{visit_id}", response_model=S.VisitVisaOut)
+def get_visit_visa(
+    visit_id: int, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
+) -> S.VisitVisaOut:
+    return svc.visit_out(svc.get_visit(db, visit_id), today())
+
+
+@router.put("/visit-visas/{visit_id}", response_model=S.VisitVisaOut)
+def update_visit_visa(
+    visit_id: int, body: S.VisitVisaIn, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
+) -> S.VisitVisaOut:
+    v = svc.update_visit(db, p, svc.get_visit(db, visit_id), body)
+    db.commit()
+    return svc.visit_out(v, today())
+
+
+@router.delete("/visit-visas/{visit_id}", status_code=204)
+def delete_visit_visa(
+    visit_id: int, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
+) -> Response:
+    svc.delete_visit(db, p, svc.get_visit(db, visit_id))
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/visit-visas/{visit_id}/convert", response_model=S.EmployeeOut, status_code=201)
+def convert_visit_visa(
+    visit_id: int,
+    body: S.EmployeeCreate,
+    p: Principal = Depends(require(MANAGE)),
+    db: Session = Depends(get_db),
+) -> S.EmployeeOut:
+    if not p.can("employees.edit"):
+        raise forbidden("You need permission to add employees to do this.")
+    e = svc.convert(db, p, svc.get_visit(db, visit_id), body)
+    db.commit()
+    db.refresh(e)
+    return present.employee_out(e, today(), RulesCache(db), present.sees_private(p))
+
+
+@router.post("/visit-visas/{visit_id}/cancel", response_model=S.CancellationOut, status_code=201)
+def cancel_visit_visa(
+    visit_id: int,
+    body: S.CancelVisitVisaIn,
+    p: Principal = Depends(require(MANAGE)),
+    db: Session = Depends(get_db),
+) -> S.CancellationOut:
+    c = svc.cancel_visit(db, p, svc.get_visit(db, visit_id), body)
+    db.commit()
+    return S.CancellationOut.model_validate(c)
+
+
+# ---------------------------------------------------------------- employees
+@router.get("/employees/next-number", response_model=S.NextCode)
+def next_employee_number(
+    category: str = Query(pattern="^[ABC]$"),
+    p: Principal = Depends(require("employees.view")),
+    db: Session = Depends(get_db),
+) -> S.NextCode:
+    return S.NextCode(code=svc.next_employee_no(db, category))
+
+
+@router.post("/employees/{employee_id}/cancel", response_model=S.CancellationOut, status_code=201)
+def cancel_employee(
+    employee_id: int,
+    body: S.CancelEmployeeIn,
+    p: Principal = Depends(require(MANAGE)),
+    db: Session = Depends(get_db),
+) -> S.CancellationOut:
+    c = svc.cancel_employee(db, p, emp_svc.get(db, p, employee_id), body)
+    db.commit()
+    return S.CancellationOut.model_validate(c)
+
+
+# ---------------------------------------------------------------- cancelled visas
+@router.get("/cancellations", response_model=list[S.CancellationOut])
+def list_cancellations(
+    q: str | None = Query(None, max_length=100),
+    source: str | None = Query(None, pattern="^(visit_visa|employee)$"),
+    p: Principal = Depends(require(MANAGE)),
+    db: Session = Depends(get_db),
+) -> list[S.CancellationOut]:
+    return [S.CancellationOut.model_validate(c) for c in svc.list_cancellations(db, p, q, source)]
+
+
+@router.get("/cancellations/{cancel_id}", response_model=S.CancellationOut)
+def get_cancellation(
+    cancel_id: int, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
+) -> S.CancellationOut:
+    return S.CancellationOut.model_validate(svc.get_cancellation(db, p, cancel_id))
+
+
+@router.put("/cancellations/{cancel_id}", response_model=S.CancellationOut)
+def update_cancellation(
+    cancel_id: int,
+    body: S.CancellationPatch,
+    p: Principal = Depends(require(MANAGE)),
+    db: Session = Depends(get_db),
+) -> S.CancellationOut:
+    c = svc.update_cancellation(db, p, svc.get_cancellation(db, p, cancel_id), body)
+    db.commit()
+    return S.CancellationOut.model_validate(c)
+
+
+@router.delete("/cancellations/{cancel_id}", status_code=204)
+def undo_cancellation(
+    cancel_id: int, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
+) -> Response:
+    svc.undo_cancellation(db, p, svc.get_cancellation(db, p, cancel_id))
+    db.commit()
+    return Response(status_code=204)

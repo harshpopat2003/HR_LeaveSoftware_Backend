@@ -9,6 +9,7 @@ from app.db import get_db
 from app.deps import Principal, require, scope
 from app.services import dashboard as svc
 from app.services import present
+from app.services import visas as visas_svc
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -39,3 +40,9 @@ def on_leave(
     db: Session = Depends(get_db),
 ) -> list[S.LeaveOut]:
     return svc.on_leave(db, scope(p, company_id), on or today())
+
+
+@router.get("/leavers", response_model=list[S.LeaverRow])
+def leavers(p: Principal = Depends(require("dashboard.view")), db: Session = Depends(get_db)) -> list[S.LeaverRow]:
+    """Former employees with joining and last working dates, for the attrition chart."""
+    return visas_svc.leavers(db, p)

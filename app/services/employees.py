@@ -201,6 +201,7 @@ def search(db: Session, companies: list[int] | None, q: str, limit: int = 10) ->
                 full_name=e.full_name,
                 company=present.company_ref(e.company),
                 visa_sponsor=e.visa_sponsor,
+                division=e.division,
                 department=e.department.name,
                 designation=e.designation,
                 category=e.category,

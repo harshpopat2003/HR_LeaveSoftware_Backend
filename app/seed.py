@@ -6,6 +6,8 @@ python -m app.seed --admin-password X   set the admin password (otherwise a rand
 python -m app.seed --data FILE          load real employees, leaves and tickets from a JSON file
                                         (same layout as seed_data/demo.json, made by build_master_data.py).
                                         Companies are created from the employees' "company" names.
+python -m app.seed --visas FILE         load the visit visa and cancelled visa lists (made by build_visas_data.py),
+                                        once: skipped when either list already has records
 python -m app.seed --logins             also create the manager, hr1 and hr2 logins with random passwords
 python -m app.seed --logins --logins-password X   the same, all three with password X
 """
@@ -17,6 +19,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic.alias_generators import to_snake
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -24,6 +27,7 @@ from app.clock import today
 from app.db import SessionLocal
 from app.models import (
     AirTicket,
+    Cancellation,
     Company,
     Department,
     DocumentRenewal,
@@ -36,6 +40,7 @@ from app.models import (
     RolePermission,
     RuleSet,
     User,
+    VisitVisa,
 )
 from app.rules.leave_rules import DEFAULT_RULES, leave_days, open_end
 from app.security import hash_password
@@ -55,6 +60,7 @@ PERMISSIONS = [
     ("data.export", "Export data to Excel", "Reports"),
     ("documents.view", "View passport, Emirates ID and visa expiry", "Documents"),
     ("documents.edit", "Update and renew passports, Emirates IDs and visas", "Documents"),
+    ("visas.manage", "Manage visit visas, make employees and cancel visas", "Visas"),
 ]
 
 ROLES: list[tuple[str, str, str, list[str]]] = [
@@ -83,6 +89,7 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "data.export",
             "documents.view",
             "documents.edit",
+            "visas.manage",
         ],
     ),
 ]
@@ -248,6 +255,7 @@ def load_data(db: Session, data: dict[str, Any]) -> bool:
             legal_name=x.get("fullName", ""),
             date_of_birth=_d(x.get("dateOfBirth", "")),
             visa_sponsor=x.get("visaSponsor", ""),
+            division=x.get("division", ""),
             visa_file_number=x.get("visaFileNumber", ""),
             person_code=x.get("personCode", ""),
             home_state=x.get("homeState", ""),
@@ -320,6 +328,59 @@ def load_data(db: Session, data: dict[str, Any]) -> bool:
     return True
 
 
+def load_visas(db: Session, data: dict[str, Any]) -> bool:
+    """Loads the visit visa list and the cancelled visa list. Does nothing (returns False) if either list
+    already has records, so it can only run once."""
+    if db.scalar(select(VisitVisa.id).limit(1)) or db.scalar(select(Cancellation.id).limit(1)):
+        return False
+    emp_ids = {no: i for no, i in db.execute(select(Employee.emp_no, Employee.id))}
+    date_keys = {"visaInDate", "visaExpiryDate", "joiningDate"}
+    for x in data.get("visitVisas", []):
+        emp_id = emp_ids.get(x.get("convertedEmpNo", ""))
+        cancelled = bool(x.get("cancelled")) and not emp_id
+        skip = ("convertedEmpNo", "cancelled")
+        fields = {to_snake(k): (_d(v) if k in date_keys else v) for k, v in x.items() if k not in skip}
+        stage = "converted" if emp_id else "cancelled" if cancelled else "open"
+        v = VisitVisa(**fields, stage=stage, employee_id=emp_id)
+        db.add(v)
+        if cancelled:  # the sheet said CANCELLED: the person is not joining
+            db.flush()
+            db.add(
+                Cancellation(
+                    source="visit_visa",
+                    visit_visa_id=v.id,
+                    emp_code=v.code,
+                    full_name=v.full_name,
+                    home_state=v.home_state,
+                    company=v.company,
+                    department=v.department,
+                    designation=v.designation,
+                    joining_date=v.joining_date,
+                    visa_in_date=v.visa_in_date,
+                    visa_expiry=v.visa_expiry_date,
+                    visa_status=v.visa_status,
+                    family=v.family,
+                    comments=v.comments,
+                )
+            )
+    cancel_dates = {
+        "dateOfBirth",
+        "joiningDate",
+        "passportExpiry",
+        "emiratesIdExpiry",
+        "visaExpiry",
+        "workPermitExpiry",
+        "visaInDate",
+        "lastWorkingDay",
+        "residenceCancelDate",
+    }
+    for x in data.get("cancellations", []):
+        fields = {to_snake(k): (_d(v) if k in cancel_dates else v) for k, v in x.items()}
+        db.add(Cancellation(**fields, source="employee", employee_id=emp_ids.get(x["empCode"])))
+    db.flush()
+    return True
+
+
 def run(db: Session, demo: bool, admin_password: str | None = None) -> str | None:
     generated = seed_base(db, admin_password)
     if demo:
@@ -334,6 +395,7 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     ap.add_argument("--demo", action="store_true", help="also load demo logins and demo employees")
     ap.add_argument("--admin-password", help="password for the 'admin' login")
     ap.add_argument("--data", type=Path, help="JSON file with real employees, leaves and tickets")
+    ap.add_argument("--visas", type=Path, help="JSON file with the visit visa and cancelled visa lists")
     ap.add_argument("--logins", action="store_true", help="create manager, hr1 and hr2 with random passwords")
     ap.add_argument("--logins-password", help="password for manager, hr1 and hr2 instead of random ones")
     args = ap.parse_args()
@@ -346,6 +408,10 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         if args.data:
             data = json.loads(args.data.read_text(encoding="utf-8"))
             loaded = load_data(db, data)
+        visas = None
+        if args.visas:
+            visa_data = json.loads(args.visas.read_text(encoding="utf-8"))
+            visas = load_visas(db, visa_data)
         db.commit()
     print("Seed done.")  # noqa: T201
     if args.demo:
@@ -359,6 +425,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print(f"Loaded {counts}.")  # noqa: T201
     elif loaded is False:
         print("Not loaded: the database already has employees. Reset it first (see README).")  # noqa: T201
+    if visas is True:
+        n = (len(visa_data["visitVisas"]), len(visa_data["cancellations"]))
+        print(f"Loaded {n[0]} visit visas and {n[1]} cancelled visas.")  # noqa: T201
+    elif visas is False:
+        print("Visas not loaded: the visit visa or cancelled list already has records.")  # noqa: T201
 
 
 if __name__ == "__main__":

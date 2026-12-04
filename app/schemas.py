@@ -191,6 +191,7 @@ class EmployeeBase(CamelIn):
     legal_name: str = Field("", max_length=200)
     date_of_birth: date | None = None
     visa_sponsor: str = Field("", max_length=150)
+    division: str = Field("", max_length=40)
     visa_file_number: str = Field("", max_length=50)
     person_code: str = Field("", max_length=30)
     home_state: str = Field("", max_length=60)
@@ -238,6 +239,7 @@ class EmployeePatch(CamelIn):
     legal_name: str | None = Field(None, max_length=200)
     date_of_birth: date | None = None
     visa_sponsor: str | None = Field(None, max_length=150)
+    division: str | None = Field(None, max_length=40)
     visa_file_number: str | None = Field(None, max_length=50)
     person_code: str | None = Field(None, max_length=30)
     home_state: str | None = Field(None, max_length=60)
@@ -265,6 +267,7 @@ class EmployeeOut(Camel):
     legal_name: str
     date_of_birth: date | None
     visa_sponsor: str
+    division: str
     visa_file_number: str
     person_code: str
     home_state: str
@@ -323,6 +326,7 @@ class SearchHit(Camel):
     full_name: str
     company: CompanyRef
     visa_sponsor: str
+    division: str
     department: str
     designation: str
     category: str
@@ -656,3 +660,132 @@ class FullReport(Camel):
 
 
 ReminderOut.model_rebuild()
+
+
+# ---------------------------------------------------------------- visit visas and cancelled visas
+VisitVisaStatus = Literal["visit_visa", "old_company_visa"]
+
+
+class VisitVisaIn(CamelIn):
+    code: str = Field("", max_length=20, pattern=r"^[A-Za-z0-9\-/]*$")  # empty = next SPV number
+    full_name: str = Field(min_length=1, max_length=200)
+    nationality: str = Field("", max_length=60)
+    home_state: str = Field("", max_length=60)
+    passport_number: str = Field("", max_length=50)
+    mobile: str = Field("", max_length=30)
+    visa_in_date: date | None = None
+    visa_expiry_date: date | None = None
+    visa_status: VisitVisaStatus = "visit_visa"
+    company: str = Field("", max_length=100)
+    department: str = Field("", max_length=100)
+    designation: str = Field("", max_length=100)
+    joining_date: date | None = None
+    family: str = Field("", max_length=20)
+    comments: str = Field("", max_length=2000)
+
+
+class VisitVisaOut(Camel):
+    id: int
+    code: str
+    full_name: str
+    nationality: str
+    home_state: str
+    passport_number: str
+    mobile: str
+    visa_in_date: date | None
+    visa_expiry_date: date | None
+    visa_status: str
+    company: str
+    department: str
+    designation: str
+    joining_date: date | None
+    family: str
+    comments: str
+    stage: str
+    employee_id: int | None
+    remaining_days: int | None = None
+
+
+class CancelVisitVisaIn(CamelIn):
+    last_working_day: date | None = None
+    comments: str = Field("", max_length=2000)
+
+
+class CancelEmployeeIn(CamelIn):
+    """The fields of the Cancellation sheet that the employee record does not hold, plus the two dates."""
+
+    last_working_day: date
+    residence_cancel_date: date | None = None
+    gender: str = Field("", max_length=10)
+    marital_status: str = Field("", max_length=20)
+    branch: str = Field("", max_length=60)
+    visa_issuance_emirates: str = Field("", max_length=60)
+    work_emirates: str = Field("", max_length=60)
+    visa_number: str = Field("", max_length=50)
+    comments: str = Field("", max_length=2000)
+
+
+class CancellationBase(CamelIn):
+    emp_code: str = Field("", max_length=20)
+    full_name: str = Field(min_length=1, max_length=200)
+    date_of_birth: date | None = None
+    gender: str = Field("", max_length=10)
+    marital_status: str = Field("", max_length=20)
+    nationality: str = Field("", max_length=60)
+    home_state: str = Field("", max_length=60)
+    joining_date: date | None = None
+    company: str = Field("", max_length=100)
+    department: str = Field("", max_length=100)
+    designation: str = Field("", max_length=100)
+    category: Literal["", "A", "B", "C"] = ""
+    branch: str = Field("", max_length=60)
+    visa_issuance_emirates: str = Field("", max_length=60)
+    work_emirates: str = Field("", max_length=60)
+    passport_number: str = Field("", max_length=50)
+    passport_expiry: date | None = None
+    emirates_id_number: str = Field("", max_length=50)
+    emirates_id_expiry: date | None = None
+    visa_number: str = Field("", max_length=50)
+    visa_file_number: str = Field("", max_length=50)
+    visa_sponsor: str = Field("", max_length=150)
+    visa_expiry: date | None = None
+    work_permit_expiry: date | None = None
+    person_code: str = Field("", max_length=30)
+    card_number: str = Field("", max_length=30)
+    mobile: str = Field("", max_length=30)
+    visa_in_date: date | None = None
+    visa_status: str = Field("", max_length=20)
+    family: str = Field("", max_length=20)
+    last_working_day: date | None = None
+    residence_cancel_date: date | None = None
+    comments: str = Field("", max_length=2000)
+
+
+class CancellationPatch(CancellationBase):
+    pass
+
+
+class CancellationOut(CancellationBase):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, from_attributes=True)
+    id: int
+    source: str
+    employee_id: int | None
+    visit_visa_id: int | None
+    created_at: datetime
+
+
+class NextCode(Camel):
+    code: str
+
+
+class LeaverRow(Camel):
+    """A former employee, for the attrition chart: when they joined and when they left."""
+
+    emp_code: str
+    full_name: str
+    company: str
+    visa_sponsor: str
+    department: str
+    category: str
+    joining_date: date | None
+    last_working_day: date | None

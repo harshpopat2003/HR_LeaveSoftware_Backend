@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__, errors
-from app.api import admin, auth, companies, dashboard, documents, employees, leaves, reports, system, tickets
+from app.api import admin, auth, companies, dashboard, documents, employees, leaves, reports, system, tickets, visas
 from app.config import get_settings
 from app.deps import client_ip
 
@@ -48,7 +48,7 @@ def create_app() -> FastAPI:
         return response
 
     errors.install(app)
-    for module in (system, auth, companies, employees, documents, leaves, tickets, dashboard, reports, admin):
+    for module in (system, auth, companies, visas, employees, documents, leaves, tickets, dashboard, reports, admin):
         app.include_router(module.router, prefix=API_PREFIX)
     return app
 

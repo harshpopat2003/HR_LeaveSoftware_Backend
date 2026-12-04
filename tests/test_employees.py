@@ -168,6 +168,7 @@ MASTER_FIELDS = {
     "legalName": "Test Kumar Person",
     "dateOfBirth": "1990-04-02",
     "visaSponsor": "SABIN PLASTIC-DXB",
+    "division": "PLASTIC",
     "visaFileNumber": "201/2024/1234567",
     "personCode": "10012345678901",
     "homeState": "KERALA",
@@ -196,11 +197,13 @@ def test_master_sheet_fields_and_new_documents(
     assert seen["religion"] == "" and seen["visaSponsor"] == "SABIN PLASTIC-DXB"
     summary = client.get(f"/api/v1/employees/{e['id']}/summary", headers=as_manager).json()
     assert summary["employee"]["religion"] == ""
-    patched = client.patch(f"/api/v1/employees/{e['id']}", json={"visaSponsor": "OWN VISA"}, headers=as_hr).json()
-    assert patched["visaSponsor"] == "OWN VISA"
+    patched = client.patch(
+        f"/api/v1/employees/{e['id']}", json={"visaSponsor": "OWN VISA", "division": "TRADING"}, headers=as_hr
+    ).json()
+    assert patched["visaSponsor"] == "OWN VISA" and patched["division"] == "TRADING"
     # found by the full name, and the search result shows the visa sponsor
     hits = client.get("/api/v1/employees/search?q=kumar person", headers=as_hr).json()
-    assert hits[0]["empNo"] == "SPW900" and hits[0]["visaSponsor"] == "OWN VISA"
+    assert hits[0]["empNo"] == "SPW900" and hits[0]["visaSponsor"] == "OWN VISA" and hits[0]["division"] == "TRADING"
 
 
 def test_sort_by_company(client: TestClient, as_hr: dict[str, str]) -> None:

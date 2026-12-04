@@ -92,6 +92,7 @@ class Employee(Tracked, Base):
             "leaving_date IS NULL OR leaving_date >= joining_date", name="ck_employees_leaving_after_joining"
         ),
         Index("ix_employees_company_status", "company_id", "status"),
+        Index("ix_employees_division", "division"),
         Index(
             "ix_employees_name_trgm",
             text("(lower(first_name || ' ' || last_name)) gin_trgm_ops"),
@@ -118,6 +119,7 @@ class Employee(Tracked, Base):
     legal_name: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
     date_of_birth: Mapped[date | None] = mapped_column(Date)
     visa_sponsor: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
+    division: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
     visa_file_number: Mapped[str] = mapped_column(String(50), nullable=False, server_default="")
     person_code: Mapped[str] = mapped_column(String(30), nullable=False, server_default="")
     home_state: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
@@ -348,3 +350,89 @@ class ReminderLog(Base):
     channel: Mapped[str] = mapped_column(String(20), nullable=False, server_default="in_app")
     sent_on: Mapped[date] = mapped_column(Date, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+# ---------------------------------------------------------------- visit visas and cancelled visas
+VISIT_VISA_STATUSES = ("visit_visa", "old_company_visa")
+VISIT_STAGES = ("open", "converted", "cancelled")
+CANCEL_SOURCES = ("visit_visa", "employee")
+
+
+class VisitVisa(Tracked, Base):
+    """A person who has arrived on a visit visa and is not an employee yet (SPV codes).
+    'stage' moves from open to converted (made an employee) or cancelled (moved to the cancelled list)."""
+
+    __tablename__ = "visit_visas"
+    __table_args__ = (
+        CheckConstraint(_in("visa_status", VISIT_VISA_STATUSES), name="ck_visit_visas_visa_status"),
+        CheckConstraint(_in("stage", VISIT_STAGES), name="ck_visit_visas_stage"),
+        Index("ix_visit_visas_stage", "stage"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    code: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
+    full_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    nationality: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    home_state: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    passport_number: Mapped[str] = mapped_column(String(50), nullable=False, server_default="")
+    mobile: Mapped[str] = mapped_column(String(30), nullable=False, server_default="")
+    visa_in_date: Mapped[date | None] = mapped_column(Date)
+    visa_expiry_date: Mapped[date | None] = mapped_column(Date)
+    visa_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="visit_visa")
+    company: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")  # actual company name
+    department: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
+    designation: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
+    joining_date: Mapped[date | None] = mapped_column(Date)
+    family: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    comments: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    stage: Mapped[str] = mapped_column(String(10), nullable=False, server_default="open")
+    employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="SET NULL"))
+
+
+class Cancellation(Tracked, Base):
+    """A cancelled visa: a former employee or a visit visa person who did not join.
+    The person's details are copied in when the visa is cancelled, so the record stays as it was."""
+
+    __tablename__ = "cancellations"
+    __table_args__ = (
+        CheckConstraint(_in("source", CANCEL_SOURCES), name="ck_cancellations_source"),
+        Index("ix_cancellations_emp_code", "emp_code"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    source: Mapped[str] = mapped_column(String(12), nullable=False)
+    employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="SET NULL"))
+    visit_visa_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("visit_visas.id", ondelete="SET NULL"))
+    emp_code: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    full_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    date_of_birth: Mapped[date | None] = mapped_column(Date)
+    gender: Mapped[str] = mapped_column(String(10), nullable=False, server_default="")
+    marital_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    nationality: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    home_state: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    joining_date: Mapped[date | None] = mapped_column(Date)
+    company: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
+    department: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
+    designation: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
+    category: Mapped[str] = mapped_column(String(1), nullable=False, server_default="")
+    branch: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    visa_issuance_emirates: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    work_emirates: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    salary_bracket: Mapped[str] = mapped_column(String(30), nullable=False, server_default="")
+    passport_number: Mapped[str] = mapped_column(String(50), nullable=False, server_default="")
+    passport_expiry: Mapped[date | None] = mapped_column(Date)
+    emirates_id_number: Mapped[str] = mapped_column(String(50), nullable=False, server_default="")
+    emirates_id_expiry: Mapped[date | None] = mapped_column(Date)
+    visa_number: Mapped[str] = mapped_column(String(50), nullable=False, server_default="")
+    visa_file_number: Mapped[str] = mapped_column(String(50), nullable=False, server_default="")
+    visa_sponsor: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
+    visa_expiry: Mapped[date | None] = mapped_column(Date)
+    work_permit_expiry: Mapped[date | None] = mapped_column(Date)
+    person_code: Mapped[str] = mapped_column(String(30), nullable=False, server_default="")
+    card_number: Mapped[str] = mapped_column(String(30), nullable=False, server_default="")
+    mobile: Mapped[str] = mapped_column(String(30), nullable=False, server_default="")
+    # visit visa details, for people cancelled from the visit visa list
+    visa_in_date: Mapped[date | None] = mapped_column(Date)
+    visa_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    family: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    last_working_day: Mapped[date | None] = mapped_column(Date)
+    residence_cancel_date: Mapped[date | None] = mapped_column(Date)
+    comments: Mapped[str] = mapped_column(Text, nullable=False, server_default="")

@@ -71,6 +71,7 @@ def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = Tr
         legal_name=e.legal_name,
         date_of_birth=e.date_of_birth,
         visa_sponsor=e.visa_sponsor,
+        division=e.division,
         visa_file_number=e.visa_file_number,
         person_code=e.person_code,
         home_state=e.home_state,
