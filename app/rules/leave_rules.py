@@ -13,10 +13,16 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-DocType = Literal["passport", "emirates_id", "visit_visa"]
+DocType = Literal["passport", "emirates_id", "visit_visa", "residence_visa", "work_permit"]
 DocLevel = Literal["expired", "urgent", "soon", "ok", "none"]
-DOC_TYPES: tuple[DocType, ...] = ("passport", "emirates_id", "visit_visa")
-DOC_LABEL: dict[str, str] = {"passport": "Passport", "emirates_id": "Emirates ID", "visit_visa": "Visit visa"}
+DOC_TYPES: tuple[DocType, ...] = ("passport", "emirates_id", "residence_visa", "work_permit", "visit_visa")
+DOC_LABEL: dict[str, str] = {
+    "passport": "Passport",
+    "emirates_id": "Emirates ID",
+    "residence_visa": "Residence visa",
+    "work_permit": "Work permit",
+    "visit_visa": "Visit visa",
+}
 
 
 # A = executives (SPE), B = workers (SPW), C = house help (SPP). C has the same leave rules as B.
@@ -59,6 +65,8 @@ class RulesConfig(BaseModel):
     passportWarnDays: int = Field(90, ge=0, le=730)
     emiratesIdWarnDays: int = Field(60, ge=0, le=730)
     visitVisaWarnDays: int = Field(30, ge=0, le=730)
+    residenceVisaWarnDays: int = Field(60, ge=0, le=730)
+    workPermitWarnDays: int = Field(60, ge=0, le=730)
     documentUrgentDays: int = Field(15, ge=0, le=365)
     countWeekends: bool = True
 
@@ -342,9 +350,12 @@ DOC_LEVEL_LABEL = {
 
 
 def warn_days(doc_type: str, rules: RulesConfig) -> int:
-    return {"passport": rules.passportWarnDays, "emirates_id": rules.emiratesIdWarnDays}.get(
-        doc_type, rules.visitVisaWarnDays
-    )
+    return {
+        "passport": rules.passportWarnDays,
+        "emirates_id": rules.emiratesIdWarnDays,
+        "residence_visa": rules.residenceVisaWarnDays,
+        "work_permit": rules.workPermitWarnDays,
+    }.get(doc_type, rules.visitVisaWarnDays)
 
 
 def document_status(

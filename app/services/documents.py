@@ -111,6 +111,13 @@ def rows(
     return out
 
 
+def needs(e: Employee, doc_type: str) -> bool:
+    """Whether an active employee is expected to hold this document."""
+    if doc_type in ("residence_visa", "work_permit"):
+        return e.nationality.strip().upper() not in ("EMIRATI", "UAE")
+    return True
+
+
 def summary(db: Session, companies: list[int] | None) -> list[S.DocumentsSummaryRow]:
     t = today()
     rules = RulesCache(db)
@@ -125,9 +132,9 @@ def summary(db: Session, companies: list[int] | None) -> list[S.DocumentsSummary
     out = []
     for dt in R.DOC_TYPES:
         c = counts[dt]
-        # A missing visit visa is normal (most staff hold residence visas),
-        # so only passports and Emirates IDs count as missing.
-        missing = 0 if dt == "visit_visa" else sum(1 for e in active if find(e, dt) is None)
+        # A missing visit visa is normal (most staff hold residence visas), and UAE nationals
+        # need no residence visa or work permit, so those are not counted as missing.
+        missing = 0 if dt == "visit_visa" else sum(1 for e in active if find(e, dt) is None and needs(e, dt))
         out.append(
             S.DocumentsSummaryRow(
                 doc_type=dt,

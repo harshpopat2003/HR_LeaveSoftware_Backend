@@ -8,6 +8,7 @@ from app.clock import today
 from app.db import get_db
 from app.deps import Principal, require, scope
 from app.services import dashboard as svc
+from app.services import present
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -27,7 +28,7 @@ def drill(
     p: Principal = Depends(require("dashboard.view")),
     db: Session = Depends(get_db),
 ) -> S.DrillOut:
-    return svc.drill(db, scope(p, company_id), chart, key)
+    return svc.drill(db, scope(p, company_id), chart, key, present.sees_private(p))
 
 
 @router.get("/on-leave", response_model=list[S.LeaveOut])

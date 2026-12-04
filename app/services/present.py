@@ -1,12 +1,16 @@
 """Turns database rows into response bodies."""
 
 from datetime import date
+from typing import TYPE_CHECKING
 
 from app import schemas as S
 from app.clock import today
 from app.models import AirTicket, Company, DocumentRenewal, Employee, EmployeeDocument, LeaveRequest, User
 from app.rules import leave_rules as R
 from app.services.rules import RulesCache
+
+if TYPE_CHECKING:
+    from app.deps import Principal
 
 
 def company_ref(c: Company) -> S.CompanyRef:
@@ -39,7 +43,12 @@ def document_row(d: EmployeeDocument, today: date, rules: RulesCache) -> S.Docum
     )
 
 
-def employee_out(e: Employee, today: date, rules: RulesCache) -> S.EmployeeOut:
+def sees_private(p: "Principal | None") -> bool:
+    """Religion is personal data: only users who may edit employees (Admin and HR) see it."""
+    return p is None or p.can("employees.edit")
+
+
+def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = True) -> S.EmployeeOut:
     r = rules.get(e.company_id)
     order: dict[str, int] = {t: i for i, t in enumerate(R.DOC_TYPES)}
     docs = sorted(e.documents, key=lambda d: order.get(d.doc_type, 9))
@@ -59,6 +68,15 @@ def employee_out(e: Employee, today: date, rules: RulesCache) -> S.EmployeeOut:
         email=e.email,
         status=e.status,
         leaving_date=e.leaving_date,
+        legal_name=e.legal_name,
+        date_of_birth=e.date_of_birth,
+        visa_sponsor=e.visa_sponsor,
+        visa_file_number=e.visa_file_number,
+        person_code=e.person_code,
+        home_state=e.home_state,
+        religion=e.religion if private else "",
+        family=e.family,
+        food_preference=e.food_preference,
         company=company_ref(e.company),
         department=S.DepartmentRef(id=e.department.id, name=e.department.name),
         service=R.service_text(e.joining_date, e.leaving_date or today),

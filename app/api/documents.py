@@ -14,7 +14,7 @@ from app.services.rules import RulesCache
 
 router = APIRouter(tags=["documents"])
 
-DocPath = Literal["passport", "emirates_id", "visit_visa"]
+DocPath = Literal["passport", "emirates_id", "visit_visa", "residence_visa", "work_permit"]
 Level = Literal["expired", "urgent", "soon", "ok"]
 
 

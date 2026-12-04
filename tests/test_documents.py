@@ -94,3 +94,16 @@ def test_manager_cannot_edit_documents(client: TestClient, as_manager: dict[str,
         f"/api/v1/employees/{e.id}/documents/passport/renew", json={"newExpiry": "2036-01-01"}, headers=as_manager
     )
     assert r.status_code == 403
+
+
+def test_uae_nationals_need_no_residence_visa_or_work_permit(
+    client: TestClient, as_manager: dict[str, str], emp, db: Session
+) -> None:
+    before = {s["docType"]: s["missing"] for s in client.get("/api/v1/documents/summary", headers=as_manager).json()}
+    e = emp("SPW013")
+    e.nationality = "EMIRATI"
+    db.flush()
+    after = {s["docType"]: s["missing"] for s in client.get("/api/v1/documents/summary", headers=as_manager).json()}
+    assert after["residence_visa"] == before["residence_visa"] - 1
+    assert after["work_permit"] == before["work_permit"] - 1
+    assert after["passport"] == before["passport"]

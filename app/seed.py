@@ -1,10 +1,11 @@
 """Loads the starting data. Safe to run more than once (existing rows are left alone).
 
-python -m app.seed                      companies, permissions, roles, leave types, rules, admin login
-python -m app.seed --demo               the above plus demo logins (password demo123) and demo employees
+python -m app.seed                      permissions, roles, leave types, rules, admin login
+python -m app.seed --demo               the above plus demo companies, logins (password demo123) and employees
 python -m app.seed --admin-password X   set the admin password (otherwise a random one is printed once)
 python -m app.seed --data FILE          load real employees, leaves and tickets from a JSON file
-                                        (same layout as seed_data/demo.json, made by convert_leave_tracker.py)
+                                        (same layout as seed_data/demo.json, made by build_master_data.py).
+                                        Companies are created from the employees' "company" names.
 python -m app.seed --logins             also create the manager, hr1 and hr2 logins with random passwords
 python -m app.seed --logins --logins-password X   the same, all three with password X
 """
@@ -39,7 +40,7 @@ from app.models import (
 from app.rules.leave_rules import DEFAULT_RULES, leave_days, open_end
 from app.security import hash_password
 
-COMPANIES = [("SPL", "Sabin Plastic"), ("SSG", "Sabin Signs"), ("TRD", "Trading")]
+DEMO_COMPANIES = [("SPL", "Sabin Plastic"), ("SSG", "Sabin Signs"), ("TRD", "Trading")]
 
 PERMISSIONS = [
     ("dashboard.view", "View dashboard", "Dashboard"),
@@ -109,8 +110,6 @@ def _get_or_add(db: Session, model: Any, lookup: dict[str, Any], **values: Any) 
 
 def seed_base(db: Session, admin_password: str | None) -> str | None:
     """Returns the generated admin password when one was made up."""
-    for code, name in COMPANIES:
-        _get_or_add(db, Company, {"code": code}, name=name)
     perms = {
         key: _get_or_add(db, Permission, {"key": key}, label=label, group_name=group)
         for key, label, group in PERMISSIONS
@@ -153,7 +152,32 @@ def _d(s: str) -> date | None:
     return date.fromisoformat(s) if s else None
 
 
+def company_code(name: str, taken: set[str]) -> str:
+    """A short unique code from the initials, e.g. SABIN PLASTIC WORKSHOP -> SPW."""
+    words = [w for w in "".join(ch if ch.isalnum() else " " for ch in name.upper()).split() if w]
+    base = ("".join(w[0] for w in words) if len(words) > 1 else (words[0][:4] if words else "CO"))[:8] or "CO"
+    code, n = base, 2
+    while code in taken:
+        code, n = f"{base[:8]}{n}", n + 1
+    taken.add(code)
+    return code
+
+
+def ensure_companies(db: Session, names: list[str]) -> dict[str, Company]:
+    """Companies by exact name, creating the ones that do not exist yet."""
+    have = {c.name: c for c in db.scalars(select(Company))}
+    taken = {c.code for c in have.values()}
+    for name in names:
+        if name not in have:
+            have[name] = Company(code=company_code(name, taken), name=name)
+            db.add(have[name])
+    db.flush()
+    return have
+
+
 def seed_demo(db: Session) -> None:
+    for code, name in DEMO_COMPANIES:
+        _get_or_add(db, Company, {"code": code}, name=name)
     roles = {r.key: r for r in db.scalars(select(Role))}
     for username, full, email, role in DEMO_USERS:
         _get_or_add(
@@ -199,7 +223,7 @@ def load_data(db: Session, data: dict[str, Any]) -> bool:
     if db.scalar(select(Employee.id).limit(1)) is not None:
         return False
     users = {u.full_name: u.id for u in db.scalars(select(User))}
-    companies = {c.name: c for c in db.scalars(select(Company))}
+    companies = ensure_companies(db, list(dict.fromkeys(x["company"] for x in data["employees"])))
     types = {t.code: t for t in db.scalars(select(LeaveType))}
     by_no: dict[str, Employee] = {}
     for x in data["employees"]:
@@ -221,11 +245,22 @@ def load_data(db: Session, data: dict[str, Any]) -> bool:
             email=x["email"],
             status=x["status"].lower(),
             leaving_date=_d(x.get("leavingDate", "")),
+            legal_name=x.get("fullName", ""),
+            date_of_birth=_d(x.get("dateOfBirth", "")),
+            visa_sponsor=x.get("visaSponsor", ""),
+            visa_file_number=x.get("visaFileNumber", ""),
+            person_code=x.get("personCode", ""),
+            home_state=x.get("homeState", ""),
+            religion=x.get("religion", ""),
+            family=x.get("family", ""),
+            food_preference=x.get("foodPreference", ""),
         )
         for doc_type, num, exp in (
             ("passport", "passportNumber", "passportExpiry"),
             ("emirates_id", "emiratesIdNumber", "emiratesIdExpiry"),
             ("visit_visa", "visitVisaNumber", "visitVisaExpiry"),
+            ("residence_visa", "residenceVisaNumber", "residenceVisaExpiry"),
+            ("work_permit", "workPermitNumber", "workPermitExpiry"),
         ):
             expiry = _d(x.get(exp, ""))
             if expiry:

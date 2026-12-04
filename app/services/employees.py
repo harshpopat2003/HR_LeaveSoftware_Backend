@@ -10,7 +10,7 @@ from app import schemas as S
 from app.clock import today
 from app.deps import PageParams, Principal, ensure_company
 from app.errors import conflict, invalid, not_found
-from app.models import Department, Employee, EmployeeDocument, User
+from app.models import Company, Department, Employee, EmployeeDocument, User
 from app.rules import leave_rules as R
 from app.services import audit, facts, present
 from app.services.rules import RulesCache
@@ -20,6 +20,7 @@ SORTS = {
     "name": Employee.first_name,
     "joining_date": Employee.joining_date,
     "department": Employee.department_id,
+    "company": Company.name,
 }
 
 
@@ -46,6 +47,7 @@ def filtered(
         stmt = stmt.where(
             or_(
                 func.lower(Employee.first_name + " " + Employee.last_name).like(like),
+                func.lower(Employee.legal_name).like(like),
                 func.lower(Employee.emp_no).like(like),
                 func.lower(Employee.designation).like(like),
             )
@@ -62,7 +64,10 @@ def filtered(
 def list_page(db: Session, stmt: Select[Employee], pp: PageParams, sort: str) -> tuple[list[Employee], int]:
     total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
     desc = sort.startswith("-")
-    col = SORTS.get(sort.lstrip("-"), Employee.emp_no)
+    key = sort.lstrip("-")
+    col = SORTS.get(key, Employee.emp_no)
+    if key == "company":
+        stmt = stmt.join(Company, Company.id == Employee.company_id)
     rows = db.scalars(stmt.order_by(col.desc() if desc else col, Employee.id).offset(pp.offset).limit(pp.size)).unique()
     return list(rows), total
 
@@ -142,7 +147,7 @@ def last_and_next_leave(b: facts.Bundle, on: date) -> tuple[R.LeaveFacts | None,
     return (past[0] if past else None), (future[0] if future else None)
 
 
-def summary(db: Session, e: Employee) -> S.EmployeeSummary:
+def summary(db: Session, e: Employee, private: bool = True) -> S.EmployeeSummary:
     t = today()
     rules = RulesCache(db)
     b = facts.load(db, [e.id])[e.id]
@@ -157,7 +162,7 @@ def summary(db: Session, e: Employee) -> S.EmployeeSummary:
         None,
     )
     return S.EmployeeSummary(
-        employee=present.employee_out(e, t, rules),
+        employee=present.employee_out(e, t, rules, private),
         balances=[present.balance_out(x) for x in facts.balances(e, b, t, rules)],
         ticket=present.ticket_info_out(facts.ticket(e, b, t, rules)),
         last_leave=present.leave_brief(last, R.leave_days(last.start, last.end, r)) if last else None,
@@ -195,6 +200,7 @@ def search(db: Session, companies: list[int] | None, q: str, limit: int = 10) ->
                 emp_no=e.emp_no,
                 full_name=e.full_name,
                 company=present.company_ref(e.company),
+                visa_sponsor=e.visa_sponsor,
                 department=e.department.name,
                 designation=e.designation,
                 category=e.category,

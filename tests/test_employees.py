@@ -162,3 +162,52 @@ def test_departments(client: TestClient, as_hr: dict[str, str], as_manager: dict
         client.post("/api/v1/departments", json={"companyId": spl, "name": "IT2"}, headers=as_manager).status_code
         == 403
     )
+
+
+MASTER_FIELDS = {
+    "legalName": "Test Kumar Person",
+    "dateOfBirth": "1990-04-02",
+    "visaSponsor": "SABIN PLASTIC-DXB",
+    "visaFileNumber": "201/2024/1234567",
+    "personCode": "10012345678901",
+    "homeState": "KERALA",
+    "religion": "HINDU",
+    "family": "1+2",
+    "foodPreference": "VEG",
+}
+
+
+def test_master_sheet_fields_and_new_documents(
+    client: TestClient, as_hr: dict[str, str], as_manager: dict[str, str], db: Session
+) -> None:
+    docs = [
+        {"docType": "residence_visa", "docNumber": "784199012345678", "expiryDate": "2027-03-01"},
+        {"docType": "work_permit", "docNumber": "137349439", "expiryDate": "2026-07-01"},
+    ]
+    r = client.post("/api/v1/employees", json=new_employee(db, documents=docs, **MASTER_FIELDS), headers=as_hr)
+    assert r.status_code == 201, r.text
+    e = r.json()
+    assert {k: e[k] for k in MASTER_FIELDS} == MASTER_FIELDS
+    assert e["fullName"] == "Test Kumar Person"  # the full name from the master wins over first + last
+    labels = {d["docType"]: d["label"] for d in e["documents"]}
+    assert labels == {"residence_visa": "Residence visa", "work_permit": "Work permit"}
+    # religion is personal: the manager role sees everything else but not that
+    seen = client.get(f"/api/v1/employees/{e['id']}", headers=as_manager).json()
+    assert seen["religion"] == "" and seen["visaSponsor"] == "SABIN PLASTIC-DXB"
+    summary = client.get(f"/api/v1/employees/{e['id']}/summary", headers=as_manager).json()
+    assert summary["employee"]["religion"] == ""
+    patched = client.patch(f"/api/v1/employees/{e['id']}", json={"visaSponsor": "OWN VISA"}, headers=as_hr).json()
+    assert patched["visaSponsor"] == "OWN VISA"
+    # found by the full name, and the search result shows the visa sponsor
+    hits = client.get("/api/v1/employees/search?q=kumar person", headers=as_hr).json()
+    assert hits[0]["empNo"] == "SPW900" and hits[0]["visaSponsor"] == "OWN VISA"
+
+
+def test_sort_by_company(client: TestClient, as_hr: dict[str, str]) -> None:
+    names = [
+        x["company"]["name"]
+        for x in client.get("/api/v1/employees?sort=company&size=100", headers=as_hr).json()["items"]
+    ]
+    assert names == sorted(names)
+    last = client.get("/api/v1/employees?sort=-company&size=1", headers=as_hr).json()["items"][0]
+    assert last["company"]["name"] == max(names)

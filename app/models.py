@@ -33,7 +33,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
 
-DOC_TYPES = ("passport", "emirates_id", "visit_visa")
+DOC_TYPES = ("passport", "emirates_id", "visit_visa", "residence_visa", "work_permit")
 LEAVE_STATUSES = ("pending", "approved", "rejected", "cancelled")
 EMPLOYEE_STATUSES = ("active", "inactive", "left")
 
@@ -114,6 +114,16 @@ class Employee(Tracked, Base):
     email: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
     status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="active")
     leaving_date: Mapped[date | None] = mapped_column(Date)
+    # From the HR master sheet. legal_name is the full name as in the passport (first + last is often shorter).
+    legal_name: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
+    date_of_birth: Mapped[date | None] = mapped_column(Date)
+    visa_sponsor: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
+    visa_file_number: Mapped[str] = mapped_column(String(50), nullable=False, server_default="")
+    person_code: Mapped[str] = mapped_column(String(30), nullable=False, server_default="")
+    home_state: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    religion: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")  # private: Admin and HR only
+    family: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    food_preference: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
 
     company: Mapped[Company] = relationship(lazy="joined")
     department: Mapped[Department] = relationship(
@@ -128,7 +138,7 @@ class Employee(Tracked, Base):
 
     @property
     def full_name(self) -> str:
-        return f"{self.first_name} {self.last_name}".strip()
+        return self.legal_name or f"{self.first_name} {self.last_name}".strip()
 
 
 class EmployeeDocument(Tracked, Base):

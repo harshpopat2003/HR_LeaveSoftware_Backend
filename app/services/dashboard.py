@@ -154,7 +154,7 @@ CHARTS = (
 )
 
 
-def drill(db: Session, companies: list[int] | None, chart: str, key: str) -> S.DrillOut:
+def drill(db: Session, companies: list[int] | None, chart: str, key: str, private: bool = True) -> S.DrillOut:
     """Rows behind one bar or slice of a dashboard chart."""
     t = today()
     rules = RulesCache(db)
@@ -218,7 +218,7 @@ def drill(db: Session, companies: list[int] | None, chart: str, key: str) -> S.D
         chart=chart,
         key=key,
         title=title,
-        employees=[present.employee_out(e, t, rules) for e in emps],
+        employees=[present.employee_out(e, t, rules, private) for e in emps],
         leaves=[present.leave_out(lv) for lv in lvs],
         documents=docs,
     )

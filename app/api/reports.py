@@ -35,7 +35,9 @@ def report_employees(
     db: Session = Depends(get_db),
 ) -> list[S.EmployeeOut]:
     rules, t = RulesCache(db), today()
-    return [present.employee_out(e, t, rules) for e in _employees(db, scope(p, company_id), status)]
+    return [
+        present.employee_out(e, t, rules, present.sees_private(p)) for e in _employees(db, scope(p, company_id), status)
+    ]
 
 
 @router.get("/leaves", response_model=list[S.LeaveOut])
@@ -80,7 +82,7 @@ def report_leave_history(
         last_annual = next((lv for lv in reversed(approved) if lv.type_code == "annual" and lv.start <= t), None)
         out.append(
             S.LeaveHistoryRow(
-                employee=present.employee_out(e, t, rules),
+                employee=present.employee_out(e, t, rules, present.sees_private(p)),
                 leaves=[present.leave_brief(lv, R.leave_days(lv.start, lv.end, r)) for lv in approved],
                 balances=[present.balance_out(x) for x in facts.balances(e, b, t, rules)],
                 ticket=present.ticket_info_out(facts.ticket(e, b, t, rules)),
@@ -115,7 +117,7 @@ def report_full(
     names = employees.user_names(db, {x.issued_by for x in tk} | {x.renewed_by for x in ren})
     return S.FullReport(
         generated_at=now_utc(),
-        employees=[present.employee_out(e, t, rules) for e in emps],
+        employees=[present.employee_out(e, t, rules, present.sees_private(p)) for e in emps],
         leaves=[present.leave_out(lv) for lv in lv_rows],
         documents=documents.rows(db, companies),
         tickets=[present.ticket_out(x, names) for x in tk],

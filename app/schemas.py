@@ -10,7 +10,7 @@ from app.rules.leave_rules import RulesConfig
 
 T = TypeVar("T")
 
-DocTypeIn = Literal["passport", "emirates_id", "visit_visa"]
+DocTypeIn = Literal["passport", "emirates_id", "visit_visa", "residence_visa", "work_permit"]
 Category = Literal["A", "B", "C"]
 EmployeeStatus = Literal["active", "inactive", "left"]
 LeaveStatus = Literal["pending", "approved", "rejected", "cancelled"]
@@ -188,6 +188,15 @@ class EmployeeBase(CamelIn):
     email: str = Field("", max_length=200)
     status: EmployeeStatus = "active"
     leaving_date: date | None = None
+    legal_name: str = Field("", max_length=200)
+    date_of_birth: date | None = None
+    visa_sponsor: str = Field("", max_length=150)
+    visa_file_number: str = Field("", max_length=50)
+    person_code: str = Field("", max_length=30)
+    home_state: str = Field("", max_length=60)
+    religion: str = Field("", max_length=40)
+    family: str = Field("", max_length=20)
+    food_preference: str = Field("", max_length=20)
 
     @field_validator("email")
     @classmethod
@@ -226,6 +235,15 @@ class EmployeePatch(CamelIn):
     email: str | None = Field(None, max_length=200)
     status: EmployeeStatus | None = None
     leaving_date: date | None = None
+    legal_name: str | None = Field(None, max_length=200)
+    date_of_birth: date | None = None
+    visa_sponsor: str | None = Field(None, max_length=150)
+    visa_file_number: str | None = Field(None, max_length=50)
+    person_code: str | None = Field(None, max_length=30)
+    home_state: str | None = Field(None, max_length=60)
+    religion: str | None = Field(None, max_length=40)
+    family: str | None = Field(None, max_length=20)
+    food_preference: str | None = Field(None, max_length=20)
 
 
 class EmployeeOut(Camel):
@@ -244,6 +262,15 @@ class EmployeeOut(Camel):
     email: str
     status: str
     leaving_date: date | None
+    legal_name: str
+    date_of_birth: date | None
+    visa_sponsor: str
+    visa_file_number: str
+    person_code: str
+    home_state: str
+    religion: str  # empty for users who may not see it (only Admin and HR do)
+    family: str
+    food_preference: str
     company: CompanyRef
     department: DepartmentRef
     service: str
@@ -295,6 +322,7 @@ class SearchHit(Camel):
     emp_no: str
     full_name: str
     company: CompanyRef
+    visa_sponsor: str
     department: str
     designation: str
     category: str

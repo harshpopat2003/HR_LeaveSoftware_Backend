@@ -117,7 +117,7 @@ def test_employee_with_leaves_cannot_be_deleted(db: Session, emp) -> None:
 def test_health(client: TestClient) -> None:
     assert client.get("/api/v1/health").json()["status"] == "ok"
     r = client.get("/api/v1/health/ready").json()
-    assert r["status"] == "ready" and r["migration"] == "0003"
+    assert r["status"] == "ready" and r["migration"] == "0004"
 
 
 def test_security_headers_and_cors(client: TestClient) -> None:
@@ -225,3 +225,65 @@ def test_audit_ip_from_forwarded_header(client: TestClient, as_hr: dict[str, str
     assert r.status_code == 200, r.text
     last = db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(1)).one()
     assert last.ip == "203.0.113.7"
+
+
+def test_company_codes_from_names() -> None:
+    from app.seed import company_code
+
+    taken: set[str] = {"SPL"}
+    assert company_code("SABIN PLASTIC WORKSHOP", taken) == "SPW"
+    assert company_code("SABIN PLASTIC- TRADING", taken) == "SPT"
+    assert company_code("SABIN PLASTIC", taken) == "SP"
+    assert company_code("SABIN PLASTIC", taken) == "SP2"  # already taken: numbered
+    assert company_code("HOME", taken) == "HOME"
+    assert company_code("SABIN PLASTIC TRADING WORKSHOP", taken) == "SPTW"
+
+
+def test_seed_creates_companies_and_master_fields(db: Session) -> None:
+    from app import seed
+    from app.models import AirTicket, Company, LeaveRequest
+
+    for model in (AirTicket, LeaveRequest, Employee):
+        db.execute(delete(model))
+    data = {
+        "employees": [
+            {
+                "empNo": "SPW901",
+                "company": "SABIN PLASTIC WORKSHOP",
+                "firstName": "Real",
+                "lastName": "Person",
+                "fullName": "Real Middle Person",
+                "gender": "",
+                "department": "Not set",
+                "designation": "",
+                "category": "B",
+                "joiningDate": "2021-03-01",
+                "ticketEligible": True,
+                "mobile": "",
+                "email": "",
+                "nationality": "INDIAN",
+                "status": "Active",
+                "dateOfBirth": "1990-01-31",
+                "visaSponsor": "SABIN PLASTIC-DXB",
+                "religion": "HINDU",
+                "residenceVisaNumber": "123",
+                "residenceVisaExpiry": "2027-01-01",
+                "workPermitNumber": "456",
+                "workPermitExpiry": "2026-12-01",
+            }
+        ],
+        "leaves": [],
+        "renewals": [],
+        "tickets": [],
+    }
+    assert seed.load_data(db, data) is True
+    c = db.scalars(select(Company).where(Company.name == "SABIN PLASTIC WORKSHOP")).one()
+    assert c.code == "SPW"
+    e = db.scalars(select(Employee).where(Employee.emp_no == "SPW901")).one()
+    assert (e.full_name, e.visa_sponsor, e.religion, str(e.date_of_birth)) == (
+        "Real Middle Person",
+        "SABIN PLASTIC-DXB",
+        "HINDU",
+        "1990-01-31",
+    )
+    assert sorted(d.doc_type for d in e.documents) == ["residence_visa", "work_permit"]
