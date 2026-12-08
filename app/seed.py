@@ -386,15 +386,16 @@ def load_leave_salary(db: Session, data: dict[str, Any]) -> tuple[int, list[str]
 UPDATE_FIELDS = {  # master JSON key -> employee column, for --update-employees
     "division": "division",
     "designation": "designation",
+    "nationality": "nationality",
     "gender": "gender",
     "maritalStatus": "marital_status",
 }
 
 
 def update_employees(db: Session, data: dict[str, Any]) -> dict[str, int]:
-    """Updates company, division, department, designation, gender and marital status of employees that already
-    exist (by emp no) from a master JSON file, without touching anything else (leaves, tickets, edits made in
-    the app to other fields). Employees not in the database are skipped. Returns counts."""
+    """Updates company, division, department, designation, nationality, gender and marital status of employees
+    that already exist (by emp no) from a master JSON file, without touching anything else (leaves, tickets,
+    edits made in the app to other fields). Employees not in the database are skipped. Returns counts."""
     emps = {e.emp_no: e for e in db.scalars(select(Employee))}
     rows = [x for x in data["employees"] if x["empNo"] in emps]
     companies = ensure_companies(db, list(dict.fromkeys(x["company"] for x in rows)))
@@ -486,7 +487,8 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     ap.add_argument(
         "--update-employees",
         type=Path,
-        help="master JSON file: update company, division, department, designation, gender and marital status "
+        help="master JSON file: update company, division, department, designation, nationality, gender and marital "
+        "status "
         "of existing employees (keeps all other data)",
     )
     ap.add_argument("--logins", action="store_true", help="create manager, hr1 and hr2 with random passwords")
