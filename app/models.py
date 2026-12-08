@@ -127,6 +127,7 @@ class Employee(Tracked, Base):
     family: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
     food_preference: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
     marital_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    branch: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
 
     company: Mapped[Company] = relationship(lazy="joined")
     department: Mapped[Department] = relationship(

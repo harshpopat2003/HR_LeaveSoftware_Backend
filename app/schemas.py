@@ -199,6 +199,7 @@ class EmployeeBase(CamelIn):
     family: str = Field("", max_length=20)
     food_preference: str = Field("", max_length=20)
     marital_status: str = Field("", max_length=20)
+    branch: str = Field("", max_length=60)
 
     @field_validator("email")
     @classmethod
@@ -248,6 +249,7 @@ class EmployeePatch(CamelIn):
     family: str | None = Field(None, max_length=20)
     food_preference: str | None = Field(None, max_length=20)
     marital_status: str | None = Field(None, max_length=20)
+    branch: str | None = Field(None, max_length=60)
 
 
 class EmployeeOut(Camel):
@@ -277,6 +279,7 @@ class EmployeeOut(Camel):
     family: str
     food_preference: str
     marital_status: str
+    branch: str
     company: CompanyRef
     department: DepartmentRef
     service: str

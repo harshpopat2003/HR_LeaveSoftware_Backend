@@ -79,6 +79,7 @@ def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = Tr
         family=e.family,
         food_preference=e.food_preference,
         marital_status=e.marital_status,
+        branch=e.branch,
         company=company_ref(e.company),
         department=S.DepartmentRef(id=e.department.id, name=e.department.name),
         service=R.service_text(e.joining_date, e.leaving_date or today),

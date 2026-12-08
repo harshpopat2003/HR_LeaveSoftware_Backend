@@ -266,6 +266,7 @@ def load_data(db: Session, data: dict[str, Any]) -> bool:
             family=x.get("family", ""),
             food_preference=x.get("foodPreference", ""),
             marital_status=x.get("maritalStatus", ""),
+            branch=x.get("branch", ""),
         )
         for doc_type, num, exp in (
             ("passport", "passportNumber", "passportExpiry"),
@@ -389,11 +390,12 @@ UPDATE_FIELDS = {  # master JSON key -> employee column, for --update-employees
     "nationality": "nationality",
     "gender": "gender",
     "maritalStatus": "marital_status",
+    "branch": "branch",
 }
 
 
 def update_employees(db: Session, data: dict[str, Any]) -> dict[str, int]:
-    """Updates company, division, department, designation, nationality, gender and marital status of employees
+    """Updates company, division, department, designation, nationality, gender, marital status and branch of employees
     that already exist (by emp no) from a master JSON file, without touching anything else (leaves, tickets,
     edits made in the app to other fields). Employees not in the database are skipped. Returns counts."""
     emps = {e.emp_no: e for e in db.scalars(select(Employee))}
@@ -487,8 +489,8 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     ap.add_argument(
         "--update-employees",
         type=Path,
-        help="master JSON file: update company, division, department, designation, nationality, gender and marital "
-        "status "
+        help="master JSON file: update company, division, department, designation, nationality, gender, marital "
+        "status and branch "
         "of existing employees (keeps all other data)",
     )
     ap.add_argument("--logins", action="store_true", help="create manager, hr1 and hr2 with random passwords")
