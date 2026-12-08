@@ -198,6 +198,7 @@ class EmployeeBase(CamelIn):
     religion: str = Field("", max_length=40)
     family: str = Field("", max_length=20)
     food_preference: str = Field("", max_length=20)
+    marital_status: str = Field("", max_length=20)
 
     @field_validator("email")
     @classmethod
@@ -246,6 +247,7 @@ class EmployeePatch(CamelIn):
     religion: str | None = Field(None, max_length=40)
     family: str | None = Field(None, max_length=20)
     food_preference: str | None = Field(None, max_length=20)
+    marital_status: str | None = Field(None, max_length=20)
 
 
 class EmployeeOut(Camel):
@@ -274,6 +276,7 @@ class EmployeeOut(Camel):
     religion: str  # empty for users who may not see it (only Admin and HR do)
     family: str
     food_preference: str
+    marital_status: str
     company: CompanyRef
     department: DepartmentRef
     service: str
@@ -795,3 +798,37 @@ class LeaverRow(Camel):
     category: str
     joining_date: date | None
     last_working_day: date | None
+
+
+# ---------------------------------------------------------------- leave salary
+class LeaveSalaryIn(CamelIn):
+    # both empty when the months are not known
+    period_from: date | None = None
+    period_to: date | None = None
+    paid_on: date
+    voucher: str = Field("", max_length=100)
+    note: str = Field("", max_length=1000)
+
+
+class LeaveSalaryPatch(CamelIn):
+    period_from: date | None = None
+    period_to: date | None = None
+    paid_on: date | None = None
+    voucher: str | None = Field(None, max_length=100)
+    note: str | None = Field(None, max_length=1000)
+
+
+class LeaveSalaryOut(Camel):
+    id: int
+    employee_id: int | None
+    cancellation_id: int | None
+    emp_no: str
+    person_name: str
+    # active / left (an employee) or cancelled (only on the cancelled visa list)
+    person_status: str
+    period_from: date | None
+    period_to: date | None
+    paid_on: date
+    voucher: str
+    note: str
+    recorded_by: str | None

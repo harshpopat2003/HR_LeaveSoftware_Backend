@@ -214,3 +214,29 @@ def test_sort_by_company(client: TestClient, as_hr: dict[str, str]) -> None:
     assert names == sorted(names)
     last = client.get("/api/v1/employees?sort=-company&size=1", headers=as_hr).json()["items"][0]
     assert last["company"]["name"] == max(names)
+
+
+def test_update_employees_from_master(db: Session) -> None:
+    from app.models import Employee
+    from app.seed import update_employees
+
+    e = db.scalar(select(Employee).where(Employee.emp_no == "SPW004"))
+    assert e is not None
+    data = {
+        "employees": [
+            {
+                "empNo": "SPW004",
+                "company": e.company.name,
+                "department": "Fabrication",
+                "division": "SIGN",
+                "designation": "CARPENTER",
+                "gender": "Male",
+                "maritalStatus": "Married",
+            },
+            {"empNo": "NOPE", "company": "X", "department": "Y"},
+        ]
+    }
+    assert update_employees(db, data) == {"employees": 1, "changed": 1, "not_found": 1}
+    db.refresh(e)
+    assert (e.designation, e.marital_status, e.department.name) == ("CARPENTER", "Married", "Fabrication")
+    assert update_employees(db, data)["changed"] == 0  # running it again changes nothing

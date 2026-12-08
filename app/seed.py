@@ -8,6 +8,8 @@ python -m app.seed --data FILE          load real employees, leaves and tickets 
                                         Companies are created from the employees' "company" names.
 python -m app.seed --visas FILE         load the visit visa and cancelled visa lists (made by build_visas_data.py),
                                         once: skipped when either list already has records
+python -m app.seed --leave-salary FILE  load leave salary payments (made by build_leave_salary.py), once:
+                                        skipped when payments are already recorded
 python -m app.seed --logins             also create the manager, hr1 and hr2 logins with random passwords
 python -m app.seed --logins --logins-password X   the same, all three with password X
 """
@@ -34,6 +36,7 @@ from app.models import (
     Employee,
     EmployeeDocument,
     LeaveRequest,
+    LeaveSalaryPayment,
     LeaveType,
     Permission,
     Role,
@@ -262,6 +265,7 @@ def load_data(db: Session, data: dict[str, Any]) -> bool:
             religion=x.get("religion", ""),
             family=x.get("family", ""),
             food_preference=x.get("foodPreference", ""),
+            marital_status=x.get("maritalStatus", ""),
         )
         for doc_type, num, exp in (
             ("passport", "passportNumber", "passportExpiry"),
@@ -341,6 +345,75 @@ LINK_TICKETS_SQL = (
 )
 
 
+def load_leave_salary(db: Session, data: dict[str, Any]) -> tuple[int, list[str]] | None:
+    """Loads leave salary payments. Does nothing (returns None) if any payment is already recorded.
+    A row names an employee ("empNo") or someone on the cancelled visa list ("cancelCode", else
+    "cancelName"), so load the visas first. Returns the number loaded and the people not found."""
+    if db.scalar(select(LeaveSalaryPayment.id).limit(1)):
+        return None
+    emp_ids = {no: i for no, i in db.execute(select(Employee.emp_no, Employee.id))}
+    cancelled = list(db.execute(select(Cancellation.id, Cancellation.emp_code, Cancellation.full_name)))
+    by_code = {code.upper(): cid for cid, code, _ in cancelled if code}
+    by_name = {name.upper(): cid for cid, _, name in cancelled}
+    missing: list[str] = []
+    n = 0
+    for x in data["leaveSalary"]:
+        emp_id = emp_ids.get(x.get("empNo", ""))
+        cancel_id = None
+        if emp_id is None:
+            code, name = x.get("cancelCode", ""), x.get("cancelName", "")
+            cancel_id = by_code.get(code.upper()) if code else None
+            cancel_id = cancel_id or by_name.get(name.upper())
+        if emp_id is None and cancel_id is None:
+            missing.append(x.get("empNo") or x.get("cancelCode") or x.get("cancelName", "?"))
+            continue
+        db.add(
+            LeaveSalaryPayment(
+                employee_id=emp_id,
+                cancellation_id=cancel_id,
+                period_from=date.fromisoformat(x["periodFrom"]) if x.get("periodFrom") else None,
+                period_to=date.fromisoformat(x["periodTo"]) if x.get("periodTo") else None,
+                paid_on=date.fromisoformat(x["paidOn"]),
+                voucher=x.get("voucher", ""),
+                note=x.get("note", ""),
+            )
+        )
+        n += 1
+    db.flush()
+    return n, sorted(set(missing))
+
+
+UPDATE_FIELDS = {  # master JSON key -> employee column, for --update-employees
+    "division": "division",
+    "designation": "designation",
+    "gender": "gender",
+    "maritalStatus": "marital_status",
+}
+
+
+def update_employees(db: Session, data: dict[str, Any]) -> dict[str, int]:
+    """Updates company, division, department, designation, gender and marital status of employees that already
+    exist (by emp no) from a master JSON file, without touching anything else (leaves, tickets, edits made in
+    the app to other fields). Employees not in the database are skipped. Returns counts."""
+    emps = {e.emp_no: e for e in db.scalars(select(Employee))}
+    rows = [x for x in data["employees"] if x["empNo"] in emps]
+    companies = ensure_companies(db, list(dict.fromkeys(x["company"] for x in rows)))
+    counts = {"employees": 0, "changed": 0, "not_found": len(data["employees"]) - len(rows)}
+    for x in rows:
+        e = emps[x["empNo"]]
+        comp = companies[x["company"]]
+        dept = _get_or_add(db, Department, {"company_id": comp.id, "name": x["department"]})
+        before = (e.company_id, e.department_id, *(getattr(e, c) for c in UPDATE_FIELDS.values()))
+        e.company_id, e.department_id = comp.id, dept.id
+        for k, c in UPDATE_FIELDS.items():
+            if k in x:
+                setattr(e, c, x[k])
+        counts["employees"] += 1
+        counts["changed"] += before != (e.company_id, e.department_id, *(getattr(e, c) for c in UPDATE_FIELDS.values()))
+    db.flush()
+    return counts
+
+
 def load_visas(db: Session, data: dict[str, Any]) -> bool:
     """Loads the visit visa list and the cancelled visa list. Does nothing (returns False) if either list
     already has records, so it can only run once."""
@@ -409,6 +482,13 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     ap.add_argument("--admin-password", help="password for the 'admin' login")
     ap.add_argument("--data", type=Path, help="JSON file with real employees, leaves and tickets")
     ap.add_argument("--visas", type=Path, help="JSON file with the visit visa and cancelled visa lists")
+    ap.add_argument("--leave-salary", type=Path, help="JSON file with leave salary payments")
+    ap.add_argument(
+        "--update-employees",
+        type=Path,
+        help="master JSON file: update company, division, department, designation, gender and marital status "
+        "of existing employees (keeps all other data)",
+    )
     ap.add_argument("--logins", action="store_true", help="create manager, hr1 and hr2 with random passwords")
     ap.add_argument("--logins-password", help="password for manager, hr1 and hr2 instead of random ones")
     args = ap.parse_args()
@@ -425,6 +505,12 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         if args.visas:
             visa_data = json.loads(args.visas.read_text(encoding="utf-8"))
             visas = load_visas(db, visa_data)
+        updated = None
+        if args.update_employees:
+            updated = update_employees(db, json.loads(args.update_employees.read_text(encoding="utf-8")))
+        salary = None
+        if args.leave_salary:
+            salary = load_leave_salary(db, json.loads(args.leave_salary.read_text(encoding="utf-8")))
         db.commit()
     print("Seed done.")  # noqa: T201
     if args.demo:
@@ -443,6 +529,18 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print(f"Loaded {n[0]} visit visas and {n[1]} cancelled visas.")  # noqa: T201
     elif visas is False:
         print("Visas not loaded: the visit visa or cancelled list already has records.")  # noqa: T201
+    if updated is not None:
+        print(  # noqa: T201
+            f"Employees updated: {updated['employees']} checked, {updated['changed']} changed, "
+            f"{updated['not_found']} in the file but not in the app (skipped)."
+        )
+    if args.leave_salary:
+        if salary is None:
+            print("Leave salary not loaded: payments are already recorded.")  # noqa: T201
+        else:
+            print(f"Loaded {salary[0]} leave salary payments.")  # noqa: T201
+            if salary[1]:
+                print(f"Not found, skipped: {', '.join(salary[1])}")  # noqa: T201
 
 
 if __name__ == "__main__":

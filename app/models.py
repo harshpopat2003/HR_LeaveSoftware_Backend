@@ -126,6 +126,7 @@ class Employee(Tracked, Base):
     religion: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")  # private: Admin and HR only
     family: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
     food_preference: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    marital_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
 
     company: Mapped[Company] = relationship(lazy="joined")
     department: Mapped[Department] = relationship(
@@ -252,6 +253,32 @@ class AirTicket(Tracked, Base):
     issued_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     # The leave this ticket was given for (set when HR marks the leave's ticket as provided).
     leave_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("leave_requests.id", ondelete="SET NULL"))
+
+
+# ---------------------------------------------------------------- leave salary
+class LeaveSalaryPayment(Tracked, Base):
+    """Leave salary paid to an employee for a period (usually 12 or 24 months). For someone who left
+    before the app (only on the cancelled visa list) it belongs to their cancelled visa record instead."""
+
+    __tablename__ = "leave_salary_payments"
+    __table_args__ = (
+        CheckConstraint("period_to >= period_from", name="ck_leave_salary_payments_period"),
+        CheckConstraint("(period_from IS NULL) = (period_to IS NULL)", name="ck_leave_salary_payments_period_both"),
+        CheckConstraint(
+            "employee_id IS NOT NULL OR cancellation_id IS NOT NULL", name="ck_leave_salary_payments_person"
+        ),
+        Index("ix_leave_salary_payments_employee_period", "employee_id", "period_to"),
+        Index("ix_leave_salary_payments_cancellation", "cancellation_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="RESTRICT"))
+    cancellation_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("cancellations.id", ondelete="CASCADE"))
+    # both empty when the months are not known (only the paid date is on record)
+    period_from: Mapped[date | None] = mapped_column(Date)
+    period_to: Mapped[date | None] = mapped_column(Date)
+    paid_on: Mapped[date] = mapped_column(Date, nullable=False)
+    voucher: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
 
 
 # ---------------------------------------------------------------- users and permissions
