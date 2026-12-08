@@ -104,6 +104,8 @@ def leave_out(lv: LeaveRequest) -> S.LeaveOut:
         decided_by=lv.decider.full_name if lv.decider else None,
         decided_at=lv.decided_at,
         decision_note=lv.decision_note,
+        ticket_provided=lv.ticket_provided,
+        ticket_note=lv.ticket_note,
         created_at=lv.created_at,
     )
 

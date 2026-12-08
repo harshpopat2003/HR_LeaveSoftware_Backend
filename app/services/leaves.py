@@ -11,7 +11,7 @@ from app import schemas as S
 from app.clock import now_utc, today
 from app.deps import Principal, ensure_company
 from app.errors import conflict, invalid, not_found
-from app.models import Employee, LeaveAdjustment, LeaveRequest, LeaveType
+from app.models import AirTicket, Employee, LeaveAdjustment, LeaveRequest, LeaveType
 from app.rules import leave_rules as R
 from app.services import audit, facts
 from app.services.rules import for_company
@@ -84,19 +84,72 @@ def create(db: Session, p: Principal, e: Employee, body: S.LeaveIn) -> tuple[Lea
         days=v.days,
         status="pending",
         reason=body.reason,
+        ticket_provided=body.ticket_provided,
+        ticket_note=body.ticket_note,
         requested_by=p.id,
         created_by=p.id,
         updated_by=p.id,
     )
     db.add(lv)
     _flush_or_overlap(db)
+    sync_ticket(db, p, lv)
     audit.record(db, p.id, "create", "leave_request", lv.id, e.company_id, after=audit.snap(lv))
     return lv, v.warnings
 
 
+TICKET_FIELDS = {"ticket_provided", "ticket_note"}
+
+
+def sync_ticket(db: Session, p: Principal, lv: LeaveRequest) -> None:
+    """Keeps the air ticket record in step with the leave: a ticket marked as given on a live leave of an
+    eligible employee is recorded on the leave's first day (so the ticket cycle moves on); otherwise the
+    ticket made for this leave is removed."""
+    t = db.scalar(select(AirTicket).where(AirTicket.leave_id == lv.id))
+    e = lv.employee
+    want = lv.ticket_provided is True and lv.status in ("pending", "approved") and e.ticket_eligible
+    if not want:
+        if t is not None:
+            audit.record(db, p.id, "delete", "air_ticket", t.id, e.company_id, before=audit.snap(t))
+            db.delete(t)
+            db.flush()
+        return
+    note = lv.ticket_note
+    if t is None:  # a ticket already on record for that day belongs to this leave
+        t = db.scalar(
+            select(AirTicket).where(
+                AirTicket.employee_id == e.id, AirTicket.issued_on == lv.start_date, AirTicket.leave_id.is_(None)
+            )
+        )
+    if t is None:
+        t = AirTicket(employee_id=e.id, issued_on=lv.start_date, note=note, issued_by=p.id, created_by=p.id)
+        db.add(t)
+    before = audit.snap(t) if t.id else None
+    t.leave_id, t.issued_on, t.note, t.updated_by = lv.id, lv.start_date, note or t.note, p.id
+    db.flush()
+    audit.record(
+        db, p.id, "update" if before else "create", "air_ticket", t.id, e.company_id, before=before, after=audit.snap(t)
+    )
+
+
 def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> tuple[LeaveRequest, list[str]]:
     changes = body.model_dump(exclude_unset=True)
-    adding_return = lv.status == "approved" and lv.end_date is None and set(changes) <= {"end_date", "reason"}
+    if lv.status == "approved" and changes and set(changes) <= TICKET_FIELDS:
+        # HR records the company ticket at any time, also after the leave is approved.
+        before = audit.snap(lv)
+        if "ticket_provided" in changes:
+            lv.ticket_provided = changes["ticket_provided"]
+        if "ticket_note" in changes:
+            lv.ticket_note = changes["ticket_note"] or ""
+        lv.updated_by = p.id
+        db.flush()
+        sync_ticket(db, p, lv)
+        audit.record(
+            db, p.id, "update", "leave_request", lv.id, lv.employee.company_id, before=before, after=audit.snap(lv)
+        )
+        return lv, []
+    adding_return = (
+        lv.status == "approved" and lv.end_date is None and set(changes) <= {"end_date", "reason"} | TICKET_FIELDS
+    )
     if lv.status != "pending" and not adding_return:
         raise conflict(f"Only pending leaves can be edited. This leave is {lv.status}.")
     if adding_return and changes.get("end_date") is None and "end_date" in changes:
@@ -114,9 +167,14 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
     lv.leave_type_id, lv.start_date, lv.end_date, lv.days = lt.id, start, end, v.days
     if "reason" in changes:
         lv.reason = changes["reason"] or ""
+    if "ticket_provided" in changes:
+        lv.ticket_provided = changes["ticket_provided"]
+    if "ticket_note" in changes:
+        lv.ticket_note = changes["ticket_note"] or ""
     lv.updated_by = p.id
     _flush_or_overlap(db)
     db.refresh(lv)
+    sync_ticket(db, p, lv)
     audit.record(
         db, p.id, "update", "leave_request", lv.id, lv.employee.company_id, before=before, after=audit.snap(lv)
     )
@@ -137,6 +195,7 @@ def _decide(
         lv.decided_at = now_utc()
     db.flush()
     db.refresh(lv)
+    sync_ticket(db, p, lv)  # a rejected or cancelled leave gives back its ticket
     audit.record(
         db,
         p.id,

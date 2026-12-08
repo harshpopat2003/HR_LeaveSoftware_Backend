@@ -235,8 +235,8 @@ def balances(
 
 
 def entitlement_for(code: str, rules: RulesConfig) -> int | None:
-    """Fixed yearly allowance for non-annual types; None for types with no limit (new custom types)."""
-    return {"emergency": rules.emergencyDaysPerYear, "other": rules.otherDaysPerYear}.get(code)
+    """Non-annual types have no limit any more (S, 2026-12-08): emergency and other leave only count days taken."""
+    return None
 
 
 # ---------------------------------------------------------------- leave validation
@@ -274,8 +274,9 @@ def validate_leave(
     if clash:
         until = "not back yet" if clash.open else f"to {clash.end.isoformat()}"
         errors.append(f"Overlaps another leave ({clash.start.isoformat()} {until}).")
+    # Only annual leave has a limit; emergency and other leave just count the days taken (S, 2026-12-08).
     bal = next((b for b in balances(emp, live, start, rules, adjustments) if b.type_code == type_code), None)
-    if bal is not None:
+    if bal is not None and type_code == "annual":
         left = bal.remaining - bal.pending
         if days > left:
             warnings.append(

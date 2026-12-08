@@ -379,6 +379,8 @@ class LeaveIn(CamelIn):
     start_date: date
     end_date: date | None = None  # empty = not back yet; add it later
     reason: str = Field("", max_length=2000)
+    ticket_provided: bool | None = None  # company ticket given for this leave; empty = not recorded yet
+    ticket_note: str = Field("", max_length=2000)
 
 
 class LeavePreviewIn(LeaveIn):
@@ -390,6 +392,8 @@ class LeavePatch(CamelIn):
     start_date: date | None = None
     end_date: date | None = None
     reason: str | None = Field(None, max_length=2000)
+    ticket_provided: bool | None = None
+    ticket_note: str | None = Field(None, max_length=2000)
 
 
 class DecisionIn(CamelIn):
@@ -424,6 +428,8 @@ class LeaveOut(Camel):
     decided_by: str | None
     decided_at: datetime | None
     decision_note: str
+    ticket_provided: bool | None
+    ticket_note: str
     created_at: datetime
 
 

@@ -32,7 +32,7 @@ def test_preview(client: TestClient, as_hr: dict[str, str], emp) -> None:
         json={"employeeId": e.id, "leaveType": "emergency", "startDate": "2027-01-04", "endDate": "2027-01-20"},
         headers=as_hr,
     )
-    assert long.json()["ok"] is True and "go negative" in long.json()["warnings"][0]
+    assert long.json()["ok"] is True and long.json()["warnings"] == []  # emergency leave has no limit
     bad = client.post(
         "/api/v1/leaves/preview",
         json={"employeeId": e.id, "leaveType": "annual", "startDate": "2027-01-08", "endDate": "2027-01-04"},
@@ -355,3 +355,68 @@ def test_leave_without_return_date(
     assert (saved["endDate"], saved["days"], saved["status"]) == ("2026-12-05", 13, "approved")
     # once it has a return date, the approved leave is locked again
     assert client.patch(f"/api/v1/leaves/{lv['id']}", json={"endDate": "2026-12-06"}, headers=as_hr).status_code == 409
+
+
+def test_company_ticket_on_leave(
+    client: TestClient, as_hr: dict[str, str], as_manager: dict[str, str], emp, db: Session
+) -> None:
+    from app.models import AirTicket
+
+    e = emp("SPW004")
+    e.ticket_eligible = True
+    db.flush()
+    r = client.post(
+        "/api/v1/leaves",
+        json={"employeeId": e.id, "leaveType": "annual", "startDate": "2026-03-02", "endDate": "2026-03-20"},
+        headers=as_hr,
+    )
+    assert r.status_code == 201, r.text
+    lv = r.json()["leave"]
+    assert lv["ticketProvided"] is None and lv["ticketNote"] == ""
+    url = f"/api/v1/leaves/{lv['id']}"
+
+    def linked() -> AirTicket | None:
+        return db.scalar(select(AirTicket).where(AirTicket.leave_id == lv["id"]))
+
+    assert linked() is None
+    assert client.post(f"{url}/approve", json={"note": ""}, headers=as_manager).status_code == 200
+    # HR records the ticket after approval: an air ticket is recorded on the leave's first day.
+    r = client.patch(url, json={"ticketProvided": True, "ticketNote": "Dubai - Kochi return"}, headers=as_hr)
+    assert r.status_code == 200, r.text
+    assert r.json()["leave"]["ticketProvided"] is True and r.json()["leave"]["ticketNote"] == "Dubai - Kochi return"
+    t = linked()
+    assert t is not None and t.issued_on == date(2026, 3, 2) and t.note == "Dubai - Kochi return"
+    hist = client.get(f"/api/v1/employees/{e.id}/tickets", headers=as_hr).json()
+    assert hist["info"]["lastIssued"] == "2026-03-02"
+    # Dates cannot change on an approved leave, only the ticket fields.
+    assert client.patch(url, json={"ticketProvided": False, "reason": "x"}, headers=as_hr).status_code == 409
+    r = client.patch(url, json={"ticketProvided": False, "ticketNote": "Own ticket"}, headers=as_hr)
+    assert r.status_code == 200 and r.json()["leave"]["ticketProvided"] is False
+    assert linked() is None
+    client.patch(url, json={"ticketProvided": True}, headers=as_hr)
+    assert linked() is not None
+    # Cancelling the leave takes its ticket back off the record.
+    assert client.post(f"{url}/cancel", json={"note": ""}, headers=as_hr).status_code == 200
+    assert linked() is None
+
+
+def test_ticket_not_recorded_for_ineligible(client: TestClient, as_hr: dict[str, str], emp, db: Session) -> None:
+    from app.models import AirTicket
+
+    e = emp("SPW004")
+    e.ticket_eligible = False
+    db.flush()
+    r = client.post(
+        "/api/v1/leaves",
+        json={
+            "employeeId": e.id,
+            "leaveType": "annual",
+            "startDate": "2026-03-02",
+            "endDate": "2026-03-06",
+            "ticketProvided": True,
+            "ticketNote": "One-off",
+        },
+        headers=as_hr,
+    )
+    assert r.status_code == 201 and r.json()["leave"]["ticketProvided"] is True
+    assert db.scalar(select(AirTicket).where(AirTicket.leave_id == r.json()["leave"]["id"])) is None

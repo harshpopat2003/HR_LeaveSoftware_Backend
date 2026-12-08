@@ -210,6 +210,9 @@ class LeaveRequest(Tracked, Base):
     decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decision_note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    # Company ticket for this leave: True given, False not given, None not recorded yet.
+    ticket_provided: Mapped[bool | None] = mapped_column(Boolean)
+    ticket_note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
 
     employee: Mapped[Employee] = relationship(lazy="joined")
     leave_type: Mapped[LeaveType] = relationship(lazy="joined")
@@ -235,7 +238,10 @@ class LeaveAdjustment(Tracked, Base):
 # ---------------------------------------------------------------- air tickets
 class AirTicket(Tracked, Base):
     __tablename__ = "air_tickets"
-    __table_args__ = (Index("ix_air_tickets_employee_issued", "employee_id", "issued_on"),)
+    __table_args__ = (
+        Index("ix_air_tickets_employee_issued", "employee_id", "issued_on"),
+        Index("ux_air_tickets_leave", "leave_id", unique=True),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     employee_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False
@@ -244,6 +250,8 @@ class AirTicket(Tracked, Base):
     destination: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
     note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     issued_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    # The leave this ticket was given for (set when HR marks the leave's ticket as provided).
+    leave_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("leave_requests.id", ondelete="SET NULL"))
 
 
 # ---------------------------------------------------------------- users and permissions

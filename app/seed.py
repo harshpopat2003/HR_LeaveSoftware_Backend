@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic.alias_generators import to_snake
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.clock import today
@@ -325,7 +325,20 @@ def load_data(db: Session, data: dict[str, Any]) -> bool:
             )
         )
     db.flush()
+    # Each ticket on record belongs to the leave that starts that day: mark that leave's ticket as given.
+    for stmt in LINK_TICKETS_SQL:
+        db.execute(text(stmt))
     return True
+
+
+LINK_TICKETS_SQL = (
+    """UPDATE air_tickets t SET leave_id = l.id FROM leave_requests l
+       WHERE t.leave_id IS NULL AND l.employee_id = t.employee_id AND l.start_date = t.issued_on
+         AND l.status IN ('pending', 'approved')""",
+    """UPDATE leave_requests l SET ticket_provided = true,
+         ticket_note = CASE WHEN l.ticket_note = '' THEN t.note ELSE l.ticket_note END
+       FROM air_tickets t WHERE t.leave_id = l.id AND l.ticket_provided IS NULL""",
+)
 
 
 def load_visas(db: Session, data: dict[str, Any]) -> bool:

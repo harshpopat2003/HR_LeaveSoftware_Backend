@@ -121,6 +121,8 @@ def test_validate_leave() -> None:
     assert long.ok and "go negative" in long.warnings[0]
     custom = R.validate_leave(A, "study", date(2026, 6, 1), date(2026, 7, 31), others)
     assert custom.ok and not custom.warnings
+    emergency = R.validate_leave(A, "emergency", date(2026, 6, 1), date(2026, 7, 31), others)
+    assert emergency.ok and not emergency.warnings  # no limit on emergency or other leave
 
 
 def test_ticket_info_from_last_ticket_or_joining() -> None:
