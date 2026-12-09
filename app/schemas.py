@@ -57,6 +57,15 @@ class CompanyOut(Camel):
     is_active: bool
 
 
+class Preferences(CamelIn):
+    """A user's own settings. theme: light or dark; company_id / division: what the app opens with
+    (None = all companies / all divisions)."""
+
+    theme: Literal["light", "dark"] = "light"
+    company_id: int | None = None
+    division: str | None = Field(None, max_length=60)
+
+
 class MeOut(Camel):
     id: int
     username: str
@@ -66,6 +75,8 @@ class MeOut(Camel):
     permissions: list[str]
     companies: list[CompanyOut]
     all_companies: bool
+    last_login_at: datetime | None = None
+    preferences: Preferences = Preferences()
 
 
 class TokenOut(Camel):
@@ -639,18 +650,41 @@ class RulesIn(CamelIn):
     config: RulesConfig
 
 
-class AuditOut(Camel):
+class ActivityOut(Camel):
     id: int
     at: datetime
     user_id: int | None
-    username: str | None
+    actor: str
     action: str
+    area: str
     entity: str
     entity_id: int | None
-    company_id: int | None
+    label: str
     before: dict[str, Any] | None
     after: dict[str, Any] | None
     ip: str
+
+
+class ActivityPage(Page[ActivityOut]):
+    names: dict[str, dict[str, str]]
+
+
+class ActivityCount(Camel):
+    key: str
+    count: int
+
+
+class ActivitySummary(Camel):
+    total: int
+    by_area: list[ActivityCount]
+    by_action: list[ActivityCount]
+    by_user: list[ActivityCount]
+    users: list[str]
+
+
+class ExportLogIn(CamelIn):
+    file: str = Field(min_length=1, max_length=200)
+    rows: int = Field(0, ge=0)
 
 
 # ---------------------------------------------------------------- reports

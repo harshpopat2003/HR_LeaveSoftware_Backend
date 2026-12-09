@@ -221,11 +221,9 @@ def test_rules_versions_and_company_override(
 def test_audit_trail(client: TestClient, as_admin: dict[str, str], as_hr: dict[str, str], emp) -> None:
     e = emp("SPE156")
     client.patch(f"/api/v1/employees/{e.id}", json={"designation": "Chief Accountant"}, headers=as_hr)
-    page = client.get(f"/api/v1/audit?entity=employee&entity_id={e.id}", headers=as_admin).json()
+    page = client.get(f"/api/v1/activity?entity=employee&entity_id={e.id}", headers=as_admin).json()
     assert page["total"] == 1
     row = page["items"][0]
-    assert (
-        row["action"] == "update" and row["username"] == "hr1" and row["after"] == {"designation": "Chief Accountant"}
-    )
+    assert row["action"] == "update" and row["actor"] == "hr1" and row["after"] == {"designation": "Chief Accountant"}
     assert row["before"] == {"designation": "Accountant"} and row["ip"] == "testclient"
-    assert client.get("/api/v1/audit?since=2000-01-01T00:00:00Z&size=1", headers=as_admin).json()["total"] >= 1
+    assert row["area"] == "Employees" and row["label"] == f"SPE156 {e.full_name}"

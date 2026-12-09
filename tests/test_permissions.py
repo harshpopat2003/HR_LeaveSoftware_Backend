@@ -24,7 +24,6 @@ CASES: list[tuple[str, str, str, object]] = [
         {"docNumber": "X", "expiryDate": "2030-01-01"},
     ),
     ("users.manage", "GET", "/api/v1/users", None),
-    ("users.manage", "GET", "/api/v1/audit", None),
     ("roles.manage", "GET", "/api/v1/roles", None),
     ("roles.manage", "GET", "/api/v1/permissions", None),
     ("rules.edit", "PUT", "/api/v1/rules", {"config": {}}),

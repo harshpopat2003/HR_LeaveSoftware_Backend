@@ -148,3 +148,17 @@ def test_unknown_body_fields_are_refused(client: TestClient) -> None:
     r = client.post(LOGIN, json={"username": "hr1", "password": "demo123", "isAdmin": True})
     assert r.status_code == 422
     assert r.json()["error"]["code"] == "invalid"
+
+
+def test_each_user_keeps_own_preferences(client: TestClient, db: Session, as_hr: dict[str, str]) -> None:
+    from tests.conftest import company_id
+
+    me = client.get("/api/v1/auth/me", headers=as_hr).json()
+    assert me["preferences"] == {"theme": "light", "companyId": None, "division": None}
+    spl = company_id(db, "SPL")
+    body = {"theme": "dark", "companyId": spl, "division": "PLASTIC"}
+    r = client.put("/api/v1/auth/me/preferences", json=body, headers=as_hr)
+    assert r.status_code == 200 and r.json()["preferences"] == body
+    assert client.get("/api/v1/auth/me", headers=as_hr).json()["preferences"] == body
+    assert client.put("/api/v1/auth/me/preferences", json={"theme": "blue"}, headers=as_hr).status_code == 422
+    assert client.put("/api/v1/auth/me/preferences", json={"companyId": 999999}, headers=as_hr).status_code == 422

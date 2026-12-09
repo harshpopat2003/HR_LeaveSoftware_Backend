@@ -1,17 +1,15 @@
 """Users, roles and permissions, rules and the audit trail."""
 
-from datetime import datetime
-
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.db import get_db
-from app.deps import PageParams, Principal, current_principal, ensure_company, paging, require
+from app.deps import Principal, current_principal, ensure_company, require
 from app.errors import conflict, forbidden, invalid, not_found
-from app.models import AuditLog, Company, Permission, Role, RolePermission, RuleSet, User, UserCompanyAccess
+from app.models import Company, Permission, Role, RolePermission, RuleSet, User, UserCompanyAccess
 from app.rules.leave_rules import RulesConfig
 from app.security import hash_password
 from app.services import audit, present
@@ -322,6 +320,7 @@ def put_rules(
         body.company_id,
         before=before.model_dump(mode="json"),
         after=body.config.model_dump(mode="json"),
+        label=audit.describe(db, "rule_set", row.id, {"company_id": body.company_id}),
     )
     db.commit()
     return _rules_out(row, body.config, body.company_id, False)
@@ -337,44 +336,3 @@ def rules_history(
         _rules_out(r, RulesConfig.model_validate(r.config), company_id, False)
         for r in rules_svc.history(db, company_id)
     ]
-
-
-# ---------------------------------------------------------------- audit
-@router.get("/audit", response_model=S.Page[S.AuditOut])
-def list_audit(
-    entity: str | None = Query(None, max_length=40),
-    entity_id: int | None = None,
-    user_id: int | None = None,
-    since: datetime | None = None,
-    pp: PageParams = Depends(paging),
-    _: Principal = Depends(require("users.manage")),
-    db: Session = Depends(get_db),
-) -> S.Page[S.AuditOut]:
-    q = select(AuditLog, User.username).outerjoin(User, User.id == AuditLog.user_id)
-    if entity:
-        q = q.where(AuditLog.entity == entity)
-    if entity_id is not None:
-        q = q.where(AuditLog.entity_id == entity_id)
-    if user_id is not None:
-        q = q.where(AuditLog.user_id == user_id)
-    if since is not None:
-        q = q.where(AuditLog.at >= since)
-    total = db.scalar(select(func.count()).select_from(q.order_by(None).subquery())) or 0
-    rows = db.execute(q.order_by(AuditLog.at.desc(), AuditLog.id.desc()).offset(pp.offset).limit(pp.size)).all()
-    items = [
-        S.AuditOut(
-            id=a.id,
-            at=a.at,
-            user_id=a.user_id,
-            username=name,
-            action=a.action,
-            entity=a.entity,
-            entity_id=a.entity_id,
-            company_id=a.company_id,
-            before=a.before,
-            after=a.after,
-            ip=a.ip,
-        )
-        for a, name in rows
-    ]
-    return S.Page(items=items, total=total, page=pp.page, size=pp.size)

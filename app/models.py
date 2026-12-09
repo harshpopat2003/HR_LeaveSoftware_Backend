@@ -323,6 +323,8 @@ class User(Timestamps, Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failed_logins: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # the user's own settings: {"theme": "light"|"dark", "companyId": int|None, "division": str|None}
+    preferences: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     role: Mapped[Role] = relationship(lazy="joined")
     companies: Mapped[list[Company]] = relationship(
         secondary="user_company_access", lazy="selectin", order_by="Company.id"
@@ -364,7 +366,12 @@ class RuleSet(Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_log"
-    __table_args__ = (Index("ix_audit_log_entity", "entity", "entity_id"), Index("ix_audit_log_at", "at"))
+    __table_args__ = (
+        Index("ix_audit_log_entity", "entity", "entity_id"),
+        Index("ix_audit_log_at", "at"),
+        Index("ix_audit_log_action", "action"),
+        Index("ix_audit_log_area", "area"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     user_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), index=True)
@@ -375,6 +382,12 @@ class AuditLog(Base):
     before: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     after: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     ip: Mapped[str] = mapped_column(String(64), nullable=False, server_default="")
+    # who did it, as typed at the time (kept when the login is deleted; the name tried for a failed sign-in)
+    actor: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
+    # what it was about, in words: "SPE001 Sajith Kumar", "Annual leave of SPE001 ..., 01 Jan 2027 - 10 Jan 2027"
+    label: Mapped[str] = mapped_column(String(300), nullable=False, server_default="")
+    # the part of the app, for grouping: Sign-in, Employees, Leaves, ... (see app.services.audit.area_of)
+    area: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
 
 
 class ReminderLog(Base):

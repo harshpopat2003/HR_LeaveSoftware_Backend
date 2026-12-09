@@ -50,6 +50,14 @@ def logout(response: Response, db: Session = Depends(get_db), hr_refresh: str | 
     return response
 
 
+@router.put("/me/preferences", response_model=S.MeOut)
+def save_preferences(
+    body: S.Preferences, p: Principal = Depends(current_principal), db: Session = Depends(get_db)
+) -> S.MeOut:
+    """The signed-in user's own settings: look (light/dark) and the company and division to open with."""
+    return auth.save_preferences(db, p.user, body)
+
+
 @router.post("/change-password", status_code=204)
 def change_password(
     body: S.ChangePasswordIn, p: Principal = Depends(current_principal), db: Session = Depends(get_db)

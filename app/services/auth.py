@@ -10,7 +10,7 @@ from app.clock import now_utc
 from app.config import get_settings
 from app.deps import principal_for, visible_companies
 from app.errors import AppError
-from app.models import RefreshToken, User
+from app.models import Company, RefreshToken, User
 from app.security import create_access_token, hash_password, hash_token, new_refresh_token, verify_password
 from app.services import audit
 
@@ -34,7 +34,27 @@ def me(db: Session, user: User) -> S.MeOut:
         permissions=sorted(p.permissions),
         companies=[S.CompanyOut.model_validate(c) for c in comps],
         all_companies=p.company_ids is None,
+        last_login_at=user.last_login_at,
+        preferences=_prefs(user),
     )
+
+
+def _prefs(user: User) -> S.Preferences:
+    try:
+        return S.Preferences.model_validate(user.preferences or {})
+    except ValueError:
+        return S.Preferences()
+
+
+def save_preferences(db: Session, user: User, prefs: S.Preferences) -> S.MeOut:
+    p = principal_for(user)
+    if prefs.company_id is not None and (not p.sees(prefs.company_id) or db.get(Company, prefs.company_id) is None):
+        raise AppError(422, "invalid", "You do not have access to that company.", {"field": "companyId"})
+    before = _prefs(user).model_dump()
+    user.preferences = prefs.model_dump()
+    audit.record(db, user.id, "preferences", "user", user.id, before=before, after=prefs.model_dump())
+    db.commit()
+    return me(db, user)
 
 
 def login(db: Session, username: str, password: str, user_agent: str) -> tuple[S.TokenOut, str]:
@@ -43,11 +63,16 @@ def login(db: Session, username: str, password: str, user_agent: str) -> tuple[S
     user = db.scalar(select(User).where(User.username == username))
     if user is None:
         verify_password(password, _DUMMY_HASH)
+        audit.record(db, None, "login_failed", "user", None, actor=username[:100], label="Unknown username")
+        db.commit()
         raise _bad_login()
     if user.locked_until and user.locked_until > now:
+        audit.record(db, user.id, "login_failed", "user", user.id, after={"reason": "locked"})
+        db.commit()
         raise AppError(423, "locked", "Too many failed sign-ins. Try again in a few minutes or ask the administrator.")
     if not verify_password(password, user.password_hash):
         user.failed_logins += 1
+        audit.record(db, user.id, "login_failed", "user", user.id, after={"reason": "wrong password"})
         if user.failed_logins >= s.max_failed_logins:
             user.locked_until = now + timedelta(minutes=s.lockout_minutes)
             user.failed_logins = 0
@@ -55,6 +80,8 @@ def login(db: Session, username: str, password: str, user_agent: str) -> tuple[S
         db.commit()
         raise _bad_login()
     if not user.is_active:
+        audit.record(db, user.id, "login_failed", "user", user.id, after={"reason": "account switched off"})
+        db.commit()
         raise AppError(403, "inactive", "This account is switched off. Ask the administrator.")
     user.failed_logins = 0
     user.locked_until = None

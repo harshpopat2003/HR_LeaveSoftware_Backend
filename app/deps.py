@@ -110,3 +110,13 @@ class PageParams:
 
 def paging(page: int = Query(1, ge=1, le=100000), size: int = Query(50, ge=1, le=500)) -> PageParams:
     return PageParams(page, size)
+
+
+ADMIN_ROLE = "administrator"
+
+
+def require_admin(p: Principal = Depends(current_principal)) -> Principal:
+    """Dependency: only the System Administrator role (the activity log)."""
+    if p.user.role.key != ADMIN_ROLE:
+        raise forbidden("Only the System Administrator can see this.")
+    return p
