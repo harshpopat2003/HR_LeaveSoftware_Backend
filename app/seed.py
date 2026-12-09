@@ -64,6 +64,7 @@ PERMISSIONS = [
     ("documents.view", "View passport, Emirates ID and visa expiry", "Documents"),
     ("documents.edit", "Update and renew passports, Emirates IDs and visas", "Documents"),
     ("visas.manage", "Manage visit visas, make employees and cancel visas", "Visas"),
+    ("reports.view", "View and download reports", "Reports"),
 ]
 
 ROLES: list[tuple[str, str, str, list[str]]] = [
@@ -77,7 +78,15 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
         "manager",
         "Manager",
         "Views data and dashboards, approves or rejects leave, sees document expiry.",
-        ["dashboard.view", "employees.view", "leaves.view", "leaves.approve", "data.export", "documents.view"],
+        [
+            "dashboard.view",
+            "employees.view",
+            "leaves.view",
+            "leaves.approve",
+            "data.export",
+            "documents.view",
+            "reports.view",
+        ],
     ),
     (
         "hr",
@@ -93,6 +102,7 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "documents.view",
             "documents.edit",
             "visas.manage",
+            "reports.view",
         ],
     ),
 ]
