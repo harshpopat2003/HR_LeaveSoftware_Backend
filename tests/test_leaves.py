@@ -13,7 +13,10 @@ def _leave(db: Session, emp_no: str, status: str = "pending") -> LeaveRequest:
     from app.models import Employee
 
     lv = db.scalar(
-        select(LeaveRequest).join(Employee).where(Employee.emp_no == emp_no, LeaveRequest.status == status).limit(1)
+        select(LeaveRequest)
+        .join(Employee, Employee.id == LeaveRequest.employee_id)
+        .where(Employee.emp_no == emp_no, LeaveRequest.status == status)
+        .limit(1)
     )
     assert lv is not None
     return lv
@@ -263,6 +266,8 @@ def test_leave_types(client: TestClient, as_admin: dict[str, str], as_hr: dict[s
     assert [t["code"] for t in client.get("/api/v1/leave-types", headers=as_hr).json()] == [
         "annual",
         "emergency",
+        "sick",
+        "maternity",
         "other",
     ]
     r = client.post("/api/v1/leave-types", json={"code": "study", "name": "Study leave"}, headers=as_admin)
@@ -330,7 +335,12 @@ def test_leave_without_return_date(
         headers=as_hr,
     )
     assert later.status_code == 422 and "not back yet" in later.text
-    other = db.scalar(select(Employee).join(LeaveRequest).where(LeaveRequest.start_date > date(2026, 12, 1)).limit(1))
+    other = db.scalar(
+        select(Employee)
+        .join(LeaveRequest, LeaveRequest.employee_id == Employee.id)
+        .where(LeaveRequest.start_date > date(2026, 12, 1))
+        .limit(1)
+    )
     assert other is not None
     before = client.post(
         "/api/v1/leaves/preview",
@@ -420,3 +430,50 @@ def test_ticket_not_recorded_for_ineligible(client: TestClient, as_hr: dict[str,
     )
     assert r.status_code == 201 and r.json()["leave"]["ticketProvided"] is True
     assert db.scalar(select(AirTicket).where(AirTicket.leave_id == r.json()["leave"]["id"])) is None
+
+
+def test_leave_form_fields(client: TestClient, as_hr: dict[str, str], as_manager: dict[str, str], emp) -> None:
+    """The paper leave application form: HR fills it in; the later parts can be filled after approval."""
+    e, alt = emp("SPE156"), emp("SPE157")
+    body = {
+        "employeeId": e.id,
+        "leaveType": "sick",
+        "startDate": "2027-02-01",
+        "endDate": "2027-02-03",
+        "reason": "Fever",
+        "contactHome": "+91 98765 43210",
+        "contactAlternate": "+971 50 000 0000",
+        "leaveSalaryRequested": False,
+        "travelFrom": "Dubai",
+        "travelTo": "Kochi",
+        "supervisorName": "Ravi",
+        "supervisorDesignation": "Accounts Manager",
+        "alternateEmployeeId": alt.id,
+        "lastWorkingDate": "2027-01-31",
+        "rejoiningDate": "2027-02-04",
+    }
+    r = client.post("/api/v1/leaves", json=body, headers=as_hr)
+    assert r.status_code == 201, r.text
+    lv = r.json()["leave"]
+    assert lv["leaveType"] == "sick" and lv["leaveTypeName"] == "Sick leave"
+    assert lv["travelTo"] == "Kochi" and lv["alternateEmployee"] == f"SPE157 {alt.full_name}"
+    assert client.post(f"/api/v1/leaves/{lv['id']}/approve", json={}, headers=as_manager).status_code == 200
+    later = {
+        "departureDate": "2027-02-01",
+        "arrivalDate": "2027-02-03",
+        "passportReleasedOn": "2027-01-30",
+        "passportCollectedOn": "2027-02-04",
+        "liabilitiesOutstanding": True,
+        "liabilitiesNote": "Advance 500",
+    }
+    r = client.patch(f"/api/v1/leaves/{lv['id']}", json=later, headers=as_hr)
+    assert r.status_code == 200, r.text
+    assert r.json()["leave"]["liabilitiesNote"] == "Advance 500"
+    # dates of an approved leave stay locked
+    assert (
+        client.patch(f"/api/v1/leaves/{lv['id']}", json={"startDate": "2027-02-02"}, headers=as_hr).status_code == 409
+    )
+    bad = client.patch(f"/api/v1/leaves/{lv['id']}", json={"arrivalDate": "2027-01-01"}, headers=as_hr)
+    assert bad.status_code == 422
+    body2 = body | {"startDate": "2027-03-01", "endDate": "2027-03-02", "alternateEmployeeId": e.id}
+    assert client.post("/api/v1/leaves", json=body2, headers=as_hr).status_code == 422

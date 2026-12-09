@@ -97,7 +97,13 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
     ),
 ]
 
-LEAVE_TYPES = [("annual", "Annual leave"), ("emergency", "Emergency leave"), ("other", "Other leave")]
+LEAVE_TYPES = [
+    ("annual", "Annual leave"),
+    ("emergency", "Emergency leave"),
+    ("sick", "Sick leave"),
+    ("maternity", "Maternity leave"),
+    ("other", "Other leave"),
+]
 
 DEMO_USERS = [
     ("manager", "Operations Manager", "manager@example.com", "manager"),

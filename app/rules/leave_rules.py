@@ -230,6 +230,8 @@ def balances(
     return [
         make("annual", annual_entitlement(emp, ap, today, rules), ap),
         make("emergency", rules.emergencyDaysPerYear, yp),
+        make("sick", 0, yp),
+        make("maternity", 0, yp),
         make("other", rules.otherDaysPerYear, yp),
     ]
 

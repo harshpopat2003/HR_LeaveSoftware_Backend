@@ -87,6 +87,27 @@ def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = Tr
     )
 
 
+# Fields of the paper leave application form, stored on the leave as they are.
+FORM_FIELDS = (
+    "contact_home",
+    "contact_alternate",
+    "leave_salary_requested",
+    "travel_from",
+    "travel_to",
+    "supervisor_name",
+    "supervisor_designation",
+    "alternate_employee_id",
+    "last_working_date",
+    "rejoining_date",
+    "liabilities_outstanding",
+    "liabilities_note",
+    "departure_date",
+    "arrival_date",
+    "passport_released_on",
+    "passport_collected_on",
+)
+
+
 def leave_out(lv: LeaveRequest) -> S.LeaveOut:
     e = lv.employee
     return S.LeaveOut(
@@ -108,6 +129,8 @@ def leave_out(lv: LeaveRequest) -> S.LeaveOut:
         decision_note=lv.decision_note,
         ticket_provided=lv.ticket_provided,
         ticket_note=lv.ticket_note,
+        **{k: getattr(lv, k) for k in FORM_FIELDS},
+        alternate_employee=f"{lv.alternate.emp_no} {lv.alternate.full_name}" if lv.alternate else "",
         created_at=lv.created_at,
     )
 

@@ -215,8 +215,28 @@ class LeaveRequest(Tracked, Base):
     # Company ticket for this leave: True given, False not given, None not recorded yet.
     ticket_provided: Mapped[bool | None] = mapped_column(Boolean)
     ticket_note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    # ---- the paper leave application form (migration 0016); filled by HR, some parts after approval
+    contact_home: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
+    contact_alternate: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
+    leave_salary_requested: Mapped[bool | None] = mapped_column(Boolean)
+    travel_from: Mapped[str] = mapped_column(String(80), nullable=False, server_default="")
+    travel_to: Mapped[str] = mapped_column(String(80), nullable=False, server_default="")
+    supervisor_name: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
+    supervisor_designation: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
+    alternate_employee_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("employees.id", ondelete="SET NULL")
+    )
+    last_working_date: Mapped[date | None] = mapped_column(Date)
+    rejoining_date: Mapped[date | None] = mapped_column(Date)
+    liabilities_outstanding: Mapped[bool | None] = mapped_column(Boolean)
+    liabilities_note: Mapped[str] = mapped_column(String(300), nullable=False, server_default="")
+    departure_date: Mapped[date | None] = mapped_column(Date)
+    arrival_date: Mapped[date | None] = mapped_column(Date)
+    passport_released_on: Mapped[date | None] = mapped_column(Date)
+    passport_collected_on: Mapped[date | None] = mapped_column(Date)
 
-    employee: Mapped[Employee] = relationship(lazy="joined")
+    employee: Mapped[Employee] = relationship(foreign_keys=[employee_id], lazy="joined")
+    alternate: Mapped["Employee | None"] = relationship(foreign_keys=[alternate_employee_id], lazy="joined")
     leave_type: Mapped[LeaveType] = relationship(lazy="joined")
     decider: Mapped["User | None"] = relationship(foreign_keys=[decided_by], lazy="joined")
 

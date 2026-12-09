@@ -144,7 +144,12 @@ def test_company_limited_user_gets_404_for_other_companies_records(
     assert (
         client.patch(f"/api/v1/employees/{other.id}", json={"designation": "x"}, headers=plastic_hr).status_code == 404
     )
-    lv = db.scalar(select(LeaveRequest).join(Employee).where(Employee.company_id == ssg).limit(1))
+    lv = db.scalar(
+        select(LeaveRequest)
+        .join(Employee, Employee.id == LeaveRequest.employee_id)
+        .where(Employee.company_id == ssg)
+        .limit(1)
+    )
     assert lv is not None
     assert client.get(f"/api/v1/leaves/{lv.id}", headers=plastic_hr).status_code == 404
     # cannot create an employee in another company

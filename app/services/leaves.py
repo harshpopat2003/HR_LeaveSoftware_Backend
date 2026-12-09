@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import Select, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -14,6 +15,7 @@ from app.errors import conflict, invalid, not_found
 from app.models import AirTicket, Employee, LeaveAdjustment, LeaveRequest, LeaveType
 from app.rules import leave_rules as R
 from app.services import audit, facts
+from app.services.present import FORM_FIELDS
 from app.services.rules import for_company
 
 
@@ -71,7 +73,24 @@ def _flush_or_overlap(db: Session) -> None:
         raise
 
 
+def _check_form(db: Session, e: Employee, f: dict[str, Any]) -> None:
+    """The paper-form fields: the alternate staff must be another employee; dates in a sensible order."""
+    alt = f.get("alternate_employee_id")
+    if alt is not None:
+        if alt == e.id:
+            raise invalid("The alternate staff must be someone else.", {"field": "alternateEmployeeId"})
+        if db.get(Employee, alt) is None:
+            raise invalid("The alternate staff was not found.", {"field": "alternateEmployeeId"})
+    dep, arr = f.get("departure_date"), f.get("arrival_date")
+    if dep and arr and arr < dep:
+        raise invalid("The date of arrival is before the date of departure.", {"field": "arrivalDate"})
+    rel, col = f.get("passport_released_on"), f.get("passport_collected_on")
+    if rel and col and col < rel:
+        raise invalid("The passport is collected before it was released.", {"field": "passportCollectedOn"})
+
+
 def create(db: Session, p: Principal, e: Employee, body: S.LeaveIn) -> tuple[LeaveRequest, list[str]]:
+    _check_form(db, e, body.model_dump())
     lt = leave_type(db, body.leave_type)
     v = validate(db, e, lt.code, body.start_date, body.end_date)
     if not v.ok:
@@ -86,6 +105,7 @@ def create(db: Session, p: Principal, e: Employee, body: S.LeaveIn) -> tuple[Lea
         reason=body.reason,
         ticket_provided=body.ticket_provided,
         ticket_note=body.ticket_note,
+        **{k: getattr(body, k) for k in FORM_FIELDS},
         requested_by=p.id,
         created_by=p.id,
         updated_by=p.id,
@@ -98,6 +118,16 @@ def create(db: Session, p: Principal, e: Employee, body: S.LeaveIn) -> tuple[Lea
 
 
 TICKET_FIELDS = {"ticket_provided", "ticket_note"}
+# Parts of the form filled while the leave runs or after it (contacts, finance, travel, passport): HR can
+# change these and the ticket at any time, also on an approved leave. Dates and type stay locked.
+LATER_FIELDS = TICKET_FIELDS | set(FORM_FIELDS)
+
+
+def _apply_form(lv: LeaveRequest, changes: dict[str, Any]) -> None:
+    for k in FORM_FIELDS:
+        if k in changes:
+            v = changes[k]
+            setattr(lv, k, "" if v is None and isinstance(getattr(lv, k), str) else v)
 
 
 def sync_ticket(db: Session, p: Principal, lv: LeaveRequest) -> None:
@@ -133,9 +163,11 @@ def sync_ticket(db: Session, p: Principal, lv: LeaveRequest) -> None:
 
 def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> tuple[LeaveRequest, list[str]]:
     changes = body.model_dump(exclude_unset=True)
-    if lv.status == "approved" and changes and set(changes) <= TICKET_FIELDS:
-        # HR records the company ticket at any time, also after the leave is approved.
+    _check_form(db, lv.employee, {k: changes.get(k, getattr(lv, k)) for k in FORM_FIELDS})
+    if lv.status == "approved" and changes and set(changes) <= LATER_FIELDS:
+        # HR records the company ticket and the later parts of the form at any time, also after approval.
         before = audit.snap(lv)
+        _apply_form(lv, changes)
         if "ticket_provided" in changes:
             lv.ticket_provided = changes["ticket_provided"]
         if "ticket_note" in changes:
@@ -148,7 +180,7 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
         )
         return lv, []
     adding_return = (
-        lv.status == "approved" and lv.end_date is None and set(changes) <= {"end_date", "reason"} | TICKET_FIELDS
+        lv.status == "approved" and lv.end_date is None and set(changes) <= {"end_date", "reason"} | LATER_FIELDS
     )
     if lv.status != "pending" and not adding_return:
         raise conflict(f"Only pending leaves can be edited. This leave is {lv.status}.")
@@ -171,6 +203,7 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
         lv.ticket_provided = changes["ticket_provided"]
     if "ticket_note" in changes:
         lv.ticket_note = changes["ticket_note"] or ""
+    _apply_form(lv, changes)
     lv.updated_by = p.id
     _flush_or_overlap(db)
     db.refresh(lv)

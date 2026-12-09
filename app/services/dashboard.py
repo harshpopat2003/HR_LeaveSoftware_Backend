@@ -79,7 +79,7 @@ def build(db: Session, companies: list[int] | None, company_id: int | None) -> S
             {
                 "month": ms.strftime("%Y-%m"),
                 "label": ms.strftime("%b %Y"),
-                **{k: c[k] for k in ("annual", "emergency", "other")},
+                **{k: c[k] for k in ("annual", "emergency", "sick", "maternity", "other")},
             }
         )
     yr_rows = db.execute(

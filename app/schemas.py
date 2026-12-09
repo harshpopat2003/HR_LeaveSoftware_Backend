@@ -358,6 +358,8 @@ class YearStat(Camel):
     annual: int
     emergency: int
     other: int
+    sick: int = 0
+    maternity: int = 0
 
 
 class MonthStat(Camel):
@@ -398,6 +400,23 @@ class LeaveIn(CamelIn):
     reason: str = Field("", max_length=2000)
     ticket_provided: bool | None = None  # company ticket given for this leave; empty = not recorded yet
     ticket_note: str = Field("", max_length=2000)
+    # the paper leave application form
+    contact_home: str = Field("", max_length=40)
+    contact_alternate: str = Field("", max_length=40)
+    leave_salary_requested: bool | None = None
+    travel_from: str = Field("", max_length=80)
+    travel_to: str = Field("", max_length=80)
+    supervisor_name: str = Field("", max_length=150)
+    supervisor_designation: str = Field("", max_length=150)
+    alternate_employee_id: int | None = None
+    last_working_date: date | None = None
+    rejoining_date: date | None = None
+    liabilities_outstanding: bool | None = None
+    liabilities_note: str = Field("", max_length=300)
+    departure_date: date | None = None
+    arrival_date: date | None = None
+    passport_released_on: date | None = None
+    passport_collected_on: date | None = None
 
 
 class LeavePreviewIn(LeaveIn):
@@ -411,6 +430,23 @@ class LeavePatch(CamelIn):
     reason: str | None = Field(None, max_length=2000)
     ticket_provided: bool | None = None
     ticket_note: str | None = Field(None, max_length=2000)
+    # the paper leave application form
+    contact_home: str | None = Field(None, max_length=40)
+    contact_alternate: str | None = Field(None, max_length=40)
+    leave_salary_requested: bool | None = None
+    travel_from: str | None = Field(None, max_length=80)
+    travel_to: str | None = Field(None, max_length=80)
+    supervisor_name: str | None = Field(None, max_length=150)
+    supervisor_designation: str | None = Field(None, max_length=150)
+    alternate_employee_id: int | None = None
+    last_working_date: date | None = None
+    rejoining_date: date | None = None
+    liabilities_outstanding: bool | None = None
+    liabilities_note: str | None = Field(None, max_length=300)
+    departure_date: date | None = None
+    arrival_date: date | None = None
+    passport_released_on: date | None = None
+    passport_collected_on: date | None = None
 
 
 class DecisionIn(CamelIn):
@@ -447,6 +483,23 @@ class LeaveOut(Camel):
     decision_note: str
     ticket_provided: bool | None
     ticket_note: str
+    contact_home: str
+    contact_alternate: str
+    leave_salary_requested: bool | None
+    travel_from: str
+    travel_to: str
+    supervisor_name: str
+    supervisor_designation: str
+    alternate_employee_id: int | None
+    alternate_employee: str
+    last_working_date: date | None
+    rejoining_date: date | None
+    liabilities_outstanding: bool | None
+    liabilities_note: str
+    departure_date: date | None
+    arrival_date: date | None
+    passport_released_on: date | None
+    passport_collected_on: date | None
     created_at: datetime
 
 

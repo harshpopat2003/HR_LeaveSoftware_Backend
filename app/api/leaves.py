@@ -2,7 +2,7 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -25,7 +25,13 @@ Status = Literal["pending", "approved", "rejected", "cancelled"]
 def list_leave_types(
     include_inactive: bool = False, _: Principal = Depends(current_principal), db: Session = Depends(get_db)
 ) -> list[S.LeaveTypeOut]:
-    q = select(LeaveType).order_by(LeaveType.id)
+    # the order of the paper leave form; types added later come after, oldest first
+    order = case(
+        {c: i for i, c in enumerate(("annual", "emergency", "sick", "maternity", "other"))},
+        value=LeaveType.code,
+        else_=99,
+    )
+    q = select(LeaveType).order_by(order, LeaveType.id)
     if not include_inactive:
         q = q.where(LeaveType.is_active.is_(True))
     return [S.LeaveTypeOut.model_validate(x) for x in db.scalars(q)]

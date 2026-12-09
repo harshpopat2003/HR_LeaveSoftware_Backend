@@ -243,7 +243,14 @@ def stats(db: Session, e: Employee) -> S.EmployeeStats:
         by_type[lv.type_code] += R.leave_days(lv.start, lv.end, r)
     return S.EmployeeStats(
         by_year=[
-            S.YearStat(year=y, annual=c["annual"], emergency=c["emergency"], other=c["other"])
+            S.YearStat(
+                year=y,
+                annual=c["annual"],
+                emergency=c["emergency"],
+                other=c["other"],
+                sick=c["sick"],
+                maternity=c["maternity"],
+            )
             for y, c in sorted(years.items())
         ],
         last_12_months=list(reversed(months)),
