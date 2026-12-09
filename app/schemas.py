@@ -207,6 +207,13 @@ def check_bank_account(v: str) -> str:
     return v
 
 
+class Dependant(CamelIn):
+    name: str = Field("", max_length=120)
+    relation: str = Field("", max_length=40)
+    age: str = Field("", max_length=10)
+    profession: str = Field("", max_length=80)
+
+
 class EmployeeBase(CamelIn):
     first_name: str = Field(min_length=1, max_length=100)
     last_name: str = Field("", max_length=100)
@@ -235,6 +242,16 @@ class EmployeeBase(CamelIn):
     bank_mode: str = Field("", max_length=20)
     bank_name: str = Field("", max_length=100)
     bank_iban: str = Field("", max_length=40)
+    bank_address: str = Field("", max_length=200)
+    emergency_contact_1: str = Field("", max_length=60)
+    emergency_contact_2: str = Field("", max_length=60)
+    medical_alerts: str = Field("", max_length=300)
+    visa_type: str = Field("", max_length=60)
+    visa_issued_at: str = Field("", max_length=60)
+    home_address: str = Field("", max_length=300)
+    home_city_country: str = Field("", max_length=150)
+    documents_submitted: str = Field("", max_length=500)
+    dependants: list[Dependant] = Field(default_factory=list, max_length=10)
 
     @field_validator("bank_iban")
     @classmethod
@@ -293,6 +310,16 @@ class EmployeePatch(CamelIn):
     bank_mode: str | None = Field(None, max_length=20)
     bank_name: str | None = Field(None, max_length=100)
     bank_iban: str | None = Field(None, max_length=40)
+    bank_address: str | None = Field(None, max_length=200)
+    emergency_contact_1: str | None = Field(None, max_length=60)
+    emergency_contact_2: str | None = Field(None, max_length=60)
+    medical_alerts: str | None = Field(None, max_length=300)
+    visa_type: str | None = Field(None, max_length=60)
+    visa_issued_at: str | None = Field(None, max_length=60)
+    home_address: str | None = Field(None, max_length=300)
+    home_city_country: str | None = Field(None, max_length=150)
+    documents_submitted: str | None = Field(None, max_length=500)
+    dependants: list[Dependant] | None = Field(None, max_length=10)
 
     @field_validator("bank_iban")
     @classmethod
@@ -331,6 +358,16 @@ class EmployeeOut(Camel):
     bank_mode: str  # bank fields: empty for users who may not see them (only Admin and HR do)
     bank_name: str
     bank_iban: str
+    bank_address: str
+    emergency_contact_1: str
+    emergency_contact_2: str
+    medical_alerts: str
+    visa_type: str
+    visa_issued_at: str
+    home_address: str
+    home_city_country: str
+    documents_submitted: str
+    dependants: list[Dependant]
     company: CompanyRef
     department: DepartmentRef
     service: str
@@ -823,6 +860,39 @@ class VisitVisaIn(CamelIn):
     comments: str = Field("", max_length=2000)
 
 
+class JoiningForm(CamelIn):
+    """The paper "Employee Detail Form": what a visit visa person gives when they join, on top of the visit
+    visa record (name, nationality, mobile, passport number, joining date, department)."""
+
+    date_of_birth: date | None = None
+    gender: str = Field("", max_length=10)
+    marital_status: str = Field("", max_length=20)
+    passport_expiry: date | None = None
+    visa_number: str = Field("", max_length=50)
+    visa_expiry: date | None = None
+    visa_type: str = Field("", max_length=60)
+    visa_issued_at: str = Field("", max_length=60)
+    visa_sponsor: str = Field("", max_length=150)
+    emirates_id_number: str = Field("", max_length=50)
+    emirates_id_expiry: date | None = None
+    emergency_contact_1: str = Field("", max_length=60)
+    emergency_contact_2: str = Field("", max_length=60)
+    medical_alerts: str = Field("", max_length=300)
+    home_address: str = Field("", max_length=300)
+    home_city_country: str = Field("", max_length=150)
+    bank_mode: str = Field("", max_length=20)
+    bank_name: str = Field("", max_length=100)
+    bank_iban: str = Field("", max_length=40)
+    bank_address: str = Field("", max_length=200)
+    documents_submitted: str = Field("", max_length=500)
+    dependants: list[Dependant] = Field(default_factory=list, max_length=10)
+
+    @field_validator("bank_iban")
+    @classmethod
+    def _bank_iban(cls, v: str) -> str:
+        return check_bank_account(v)
+
+
 class VisitVisaOut(Camel):
     id: int
     code: str
@@ -842,6 +912,7 @@ class VisitVisaOut(Camel):
     comments: str
     stage: str
     employee_id: int | None
+    joining_form: JoiningForm | None = None
     remaining_days: int | None = None
 
 

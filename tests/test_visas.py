@@ -201,3 +201,31 @@ def test_load_visas_once(db: Session) -> None:
     c = db.scalars(select(Cancellation).where(Cancellation.source == "employee")).one()
     assert c.source == "employee" and str(c.last_working_day) == "2020-07-16" and c.residence_cancel_date is None
     assert seed.load_visas(db, data) is False
+
+
+def test_joining_form(client: TestClient, as_hr: dict[str, str]) -> None:
+    v = _visit(client, as_hr)
+    assert v["joiningForm"] is None
+    form = {
+        "dateOfBirth": "1990-05-04",
+        "gender": "Male",
+        "maritalStatus": "Married",
+        "visaType": "Employment",
+        "visaIssuedAt": "Sharjah",
+        "emergencyContact1": "Wife +91 98250 12345",
+        "bankMode": "WPS",
+        "bankName": "ADCB",
+        "bankIban": "AE07 0331 2345 6789 0123 456",
+        "dependants": [{"name": "Anu", "relation": "Wife", "age": "30", "profession": ""}],
+    }
+    r = client.put(f"{V}/{v['id']}/joining-form", headers=as_hr, json=form)
+    assert r.status_code == 200, r.text
+    jf = r.json()["joiningForm"]
+    assert jf["dateOfBirth"] == "1990-05-04" and jf["bankIban"] == "AE070331234567890123456"
+    assert jf["dependants"][0]["relation"] == "Wife"
+    # saving the visit visa details keeps the form
+    again = client.get(f"{V}/{v['id']}", headers=as_hr).json()
+    assert again["joiningForm"]["visaType"] == "Employment"
+    # a wrong IBAN is refused
+    bad = client.put(f"{V}/{v['id']}/joining-form", headers=as_hr, json={"bankIban": "AE070331234567890123457"})
+    assert bad.status_code == 422

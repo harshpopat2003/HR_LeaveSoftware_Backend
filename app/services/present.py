@@ -44,7 +44,8 @@ def document_row(d: EmployeeDocument, today: date, rules: RulesCache) -> S.Docum
 
 
 def sees_private(p: "Principal | None") -> bool:
-    """Religion and bank details are personal data: only users who may edit employees (Admin and HR) see them."""
+    """Religion, bank details and the employee detail form (address, emergency numbers, medical alerts,
+    dependants) are personal data: only users who may edit employees (Admin and HR) see them."""
     return p is None or p.can("employees.edit")
 
 
@@ -83,6 +84,16 @@ def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = Tr
         bank_mode=e.bank_mode if private else "",
         bank_name=e.bank_name if private else "",
         bank_iban=e.bank_iban if private else "",
+        bank_address=e.bank_address if private else "",
+        emergency_contact_1=e.emergency_contact_1 if private else "",
+        emergency_contact_2=e.emergency_contact_2 if private else "",
+        medical_alerts=e.medical_alerts if private else "",
+        visa_type=e.visa_type if private else "",
+        visa_issued_at=e.visa_issued_at if private else "",
+        home_address=e.home_address if private else "",
+        home_city_country=e.home_city_country if private else "",
+        documents_submitted=e.documents_submitted if private else "",
+        dependants=[S.Dependant(**d) for d in e.dependants] if private else [],
         company=company_ref(e.company),
         department=S.DepartmentRef(id=e.department.id, name=e.department.name),
         service=R.service_text(e.joining_date, e.leaving_date or today),

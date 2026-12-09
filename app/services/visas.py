@@ -111,6 +111,18 @@ def update_visit(db: Session, p: Principal, v: VisitVisa, body: S.VisitVisaIn) -
     return v
 
 
+def save_joining_form(db: Session, p: Principal, v: VisitVisa, body: S.JoiningForm) -> VisitVisa:
+    """Saves the Employee Detail Form of a visit visa person (replaces what was there)."""
+    if v.stage == "cancelled":
+        raise conflict("This visa was cancelled.")
+    before = {"joining_form": v.joining_form}
+    v.joining_form = body.model_dump(mode="json")
+    v.updated_by = p.id
+    db.flush()
+    audit.record(db, p.id, "update", "visit_visa", v.id, before=before, after={"joining_form": v.joining_form})
+    return v
+
+
 def delete_visit(db: Session, p: Principal, v: VisitVisa) -> None:
     _check_open(v)
     audit.record(db, p.id, "delete", "visit_visa", v.id, before=audit.snap(v))

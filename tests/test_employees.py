@@ -270,3 +270,34 @@ def test_bank_details(client: TestClient, db: Session, as_hr: dict[str, str], as
     db.expire_all()
     assert load_bank_details(db, data) == {"employees": 1, "changed": 1, "not_found": 1}
     assert load_bank_details(db, data)["changed"] == 0
+
+
+def test_employee_detail_form(
+    client: TestClient, db: Session, as_hr: dict[str, str], as_manager: dict[str, str]
+) -> None:
+    from app.models import Employee
+
+    e = db.scalar(select(Employee).where(Employee.emp_no == "SPW004"))
+    assert e is not None
+    url = f"/api/v1/employees/{e.id}"
+    body = {
+        "emergencyContact1": "+91 98765 43210",
+        "medicalAlerts": "Asthma",
+        "visaType": "Employment",
+        "visaIssuedAt": "Sharjah",
+        "homeAddress": "12 Main Road",
+        "homeCityCountry": "682001, Kochi, India",
+        "bankAddress": "Al Qasimia, Sharjah",
+        "documentsSubmitted": "Passport copy, photos",
+        "dependants": [{"name": "Anu", "relation": "Wife", "age": "34", "profession": "Teacher"}],
+    }
+    r = client.patch(url, headers=as_hr, json=body)
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["medicalAlerts"] == "Asthma" and got["dependants"][0]["relation"] == "Wife"
+    # managers don't see it
+    m = client.get(url, headers=as_manager).json()
+    assert m["medicalAlerts"] == "" and m["dependants"] == []
+    # at most 10 dependants
+    many = {"dependants": [{"name": f"x{i}"} for i in range(11)]}
+    assert client.patch(url, headers=as_hr, json=many).status_code == 422

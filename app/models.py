@@ -133,6 +133,18 @@ class Employee(Tracked, Base):
     bank_mode: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
     bank_name: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
     bank_iban: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
+    bank_address: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
+    # The rest of the paper "Employee Detail Form" (private: Admin and HR only).
+    emergency_contact_1: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    emergency_contact_2: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    medical_alerts: Mapped[str] = mapped_column(String(300), nullable=False, server_default="")
+    visa_type: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    visa_issued_at: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    home_address: Mapped[str] = mapped_column(String(300), nullable=False, server_default="")
+    home_city_country: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
+    documents_submitted: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
+    # [{"name", "relation", "age", "profession"}], at most 10
+    dependants: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
 
     company: Mapped[Company] = relationship(lazy="joined")
     department: Mapped[Department] = relationship(
@@ -460,6 +472,9 @@ class VisitVisa(Tracked, Base):
     comments: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     stage: Mapped[str] = mapped_column(String(10), nullable=False, server_default="open")
     employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="SET NULL"))
+    # The paper "Employee Detail Form" filled when the person joins (null = not filled yet). Copied to the
+    # employee when they are made an employee.
+    joining_form: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
 class Cancellation(Tracked, Base):

@@ -57,6 +57,15 @@ def update_visit_visa(
     return svc.visit_out(v, today())
 
 
+@router.put("/visit-visas/{visit_id}/joining-form", response_model=S.VisitVisaOut)
+def save_joining_form(
+    visit_id: int, body: S.JoiningForm, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
+) -> S.VisitVisaOut:
+    v = svc.save_joining_form(db, p, svc.get_visit(db, visit_id), body)
+    db.commit()
+    return svc.visit_out(v, today())
+
+
 @router.delete("/visit-visas/{visit_id}", status_code=204)
 def delete_visit_visa(
     visit_id: int, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
