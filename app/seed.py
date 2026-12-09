@@ -10,6 +10,8 @@ python -m app.seed --visas FILE         load the visit visa and cancelled visa l
                                         once: skipped when either list already has records
 python -m app.seed --leave-salary FILE  load leave salary payments (made by build_leave_salary.py), once:
                                         skipped when payments are already recorded
+python -m app.seed --bank FILE          fill in bank details (mode, bank name, IBAN / card no) of existing employees
+                                        by emp no (made by build_bank_data.py); can be run again
 python -m app.seed --logins             also create the manager, hr1 and hr2 logins with random passwords
 python -m app.seed --logins --logins-password X   the same, all three with password X
 """
@@ -46,6 +48,7 @@ from app.models import (
     VisitVisa,
 )
 from app.rules.leave_rules import DEFAULT_RULES, leave_days, open_end
+from app.schemas import check_bank_account
 from app.security import hash_password
 
 DEMO_COMPANIES = [("SPL", "Sabin Plastic"), ("SSG", "Sabin Signs"), ("TRD", "Trading")]
@@ -433,6 +436,25 @@ def update_employees(db: Session, data: dict[str, Any]) -> dict[str, int]:
     return counts
 
 
+def load_bank_details(db: Session, data: dict[str, Any]) -> dict[str, int]:
+    """Sets bank mode, bank name and IBAN / card number of existing employees (by emp no) from a JSON file made by
+    build_bank_data.py. Overwrites what is there; nothing else on the employee changes. Returns counts."""
+    emps = {e.emp_no: e for e in db.scalars(select(Employee))}
+    counts = {"employees": 0, "changed": 0, "not_found": 0}
+    for x in data["bank"]:
+        e = emps.get(x["empNo"])
+        if e is None:
+            counts["not_found"] += 1
+            continue
+        new = (x.get("mode", ""), x.get("bankName", ""), check_bank_account(x.get("iban", "")))
+        counts["employees"] += 1
+        if (e.bank_mode, e.bank_name, e.bank_iban) != new:
+            e.bank_mode, e.bank_name, e.bank_iban = new
+            counts["changed"] += 1
+    db.flush()
+    return counts
+
+
 def load_visas(db: Session, data: dict[str, Any]) -> bool:
     """Loads the visit visa list and the cancelled visa list. Does nothing (returns False) if either list
     already has records, so it can only run once."""
@@ -509,6 +531,7 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         "status and branch "
         "of existing employees (keeps all other data)",
     )
+    ap.add_argument("--bank", type=Path, help="JSON file with bank details of employees (build_bank_data.py)")
     ap.add_argument("--logins", action="store_true", help="create manager, hr1 and hr2 with random passwords")
     ap.add_argument("--logins-password", help="password for manager, hr1 and hr2 instead of random ones")
     args = ap.parse_args()
@@ -528,6 +551,9 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         updated = None
         if args.update_employees:
             updated = update_employees(db, json.loads(args.update_employees.read_text(encoding="utf-8")))
+        bank = None
+        if args.bank:
+            bank = load_bank_details(db, json.loads(args.bank.read_text(encoding="utf-8")))
         salary = None
         if args.leave_salary:
             salary = load_leave_salary(db, json.loads(args.leave_salary.read_text(encoding="utf-8")))
@@ -553,6 +579,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print(  # noqa: T201
             f"Employees updated: {updated['employees']} checked, {updated['changed']} changed, "
             f"{updated['not_found']} in the file but not in the app (skipped)."
+        )
+    if bank is not None:
+        print(  # noqa: T201
+            f"Bank details: {bank['employees']} employees, {bank['changed']} changed, "
+            f"{bank['not_found']} in the file but not in the app (skipped)."
         )
     if args.leave_salary:
         if salary is None:

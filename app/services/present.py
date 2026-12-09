@@ -44,7 +44,7 @@ def document_row(d: EmployeeDocument, today: date, rules: RulesCache) -> S.Docum
 
 
 def sees_private(p: "Principal | None") -> bool:
-    """Religion is personal data: only users who may edit employees (Admin and HR) see it."""
+    """Religion and bank details are personal data: only users who may edit employees (Admin and HR) see them."""
     return p is None or p.can("employees.edit")
 
 
@@ -80,6 +80,9 @@ def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = Tr
         food_preference=e.food_preference,
         marital_status=e.marital_status,
         branch=e.branch,
+        bank_mode=e.bank_mode if private else "",
+        bank_name=e.bank_name if private else "",
+        bank_iban=e.bank_iban if private else "",
         company=company_ref(e.company),
         department=S.DepartmentRef(id=e.department.id, name=e.department.name),
         service=R.service_text(e.joining_date, e.leaving_date or today),

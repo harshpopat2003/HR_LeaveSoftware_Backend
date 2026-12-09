@@ -128,6 +128,11 @@ class Employee(Tracked, Base):
     food_preference: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
     marital_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
     branch: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    # Bank details for salary (private: Admin and HR only). bank_iban holds the IBAN, or the salary card number
+    # for people paid on an exchange house card (FAB-LULU, LuLu Exchange).
+    bank_mode: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    bank_name: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
+    bank_iban: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
 
     company: Mapped[Company] = relationship(lazy="joined")
     department: Mapped[Department] = relationship(

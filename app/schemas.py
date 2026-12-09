@@ -1,5 +1,6 @@
 """Request and response bodies. JSON uses camelCase (like the frontend); Python uses snake_case."""
 
+import re
 from datetime import date, datetime
 from typing import Any, Generic, Literal, TypeVar
 
@@ -186,6 +187,26 @@ class ReminderOut(Camel):
 
 
 # ---------------------------------------------------------------- employees
+def check_bank_account(v: str) -> str:
+    """IBAN or salary card number. Spaces are removed; "NA" means none. A UAE IBAN (starting with AE) must be
+    23 characters with valid check digits; a card number must be 8 to 20 digits."""
+    v = re.sub(r"\s+", "", v or "").upper()
+    if v in ("", "NA", "N/A", "-"):
+        return ""
+    if v[:2].isalpha():
+        if v.startswith("AE") and len(v) != 23:
+            raise ValueError("a UAE IBAN has 23 characters (AE + 21 digits)")
+        if not re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]{8,30}", v):
+            raise ValueError("not a valid IBAN")
+        moved = v[4:] + v[:4]
+        if int("".join(str(int(c, 36)) for c in moved)) % 97 != 1:
+            raise ValueError("this IBAN has a typing mistake (the check digits don't match)")
+        return v
+    if not re.fullmatch(r"\d{8,20}", v):
+        raise ValueError("enter an IBAN (AE...) or a salary card number (digits only)")
+    return v
+
+
 class EmployeeBase(CamelIn):
     first_name: str = Field(min_length=1, max_length=100)
     last_name: str = Field("", max_length=100)
@@ -211,6 +232,14 @@ class EmployeeBase(CamelIn):
     food_preference: str = Field("", max_length=20)
     marital_status: str = Field("", max_length=20)
     branch: str = Field("", max_length=60)
+    bank_mode: str = Field("", max_length=20)
+    bank_name: str = Field("", max_length=100)
+    bank_iban: str = Field("", max_length=40)
+
+    @field_validator("bank_iban")
+    @classmethod
+    def _bank_iban(cls, v: str) -> str:
+        return check_bank_account(v)
 
     @field_validator("email")
     @classmethod
@@ -261,6 +290,14 @@ class EmployeePatch(CamelIn):
     food_preference: str | None = Field(None, max_length=20)
     marital_status: str | None = Field(None, max_length=20)
     branch: str | None = Field(None, max_length=60)
+    bank_mode: str | None = Field(None, max_length=20)
+    bank_name: str | None = Field(None, max_length=100)
+    bank_iban: str | None = Field(None, max_length=40)
+
+    @field_validator("bank_iban")
+    @classmethod
+    def _bank_iban(cls, v: str | None) -> str | None:
+        return None if v is None else check_bank_account(v)
 
 
 class EmployeeOut(Camel):
@@ -291,6 +328,9 @@ class EmployeeOut(Camel):
     food_preference: str
     marital_status: str
     branch: str
+    bank_mode: str  # bank fields: empty for users who may not see them (only Admin and HR do)
+    bank_name: str
+    bank_iban: str
     company: CompanyRef
     department: DepartmentRef
     service: str

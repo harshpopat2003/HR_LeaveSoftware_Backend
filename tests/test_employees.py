@@ -240,3 +240,33 @@ def test_update_employees_from_master(db: Session) -> None:
     db.refresh(e)
     assert (e.designation, e.marital_status, e.department.name) == ("CARPENTER", "Married", "Fabrication")
     assert update_employees(db, data)["changed"] == 0  # running it again changes nothing
+
+
+def test_bank_details(client: TestClient, db: Session, as_hr: dict[str, str], as_manager: dict[str, str]) -> None:
+    from app.models import Employee
+    from app.seed import load_bank_details
+
+    hr, mgr = as_hr, as_manager
+    e = db.scalar(select(Employee).where(Employee.emp_no == "SPW004"))
+    assert e is not None
+    url = f"/api/v1/employees/{e.id}"
+    # a valid UAE IBAN, spaces removed
+    r = client.patch(
+        url, headers=hr, json={"bankMode": "WPS", "bankName": "ADCB", "bankIban": "AE07 0331 2345 6789 0123 456"}
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["bankMode"], r.json()["bankIban"]) == ("WPS", "AE070331234567890123456")
+    # managers don't see bank details
+    assert client.get(url, headers=mgr).json()["bankIban"] == ""
+    # a typing mistake in the IBAN is refused, a salary card number is accepted, NA clears it
+    assert client.patch(url, headers=hr, json={"bankIban": "AE070331234567890123457"}).status_code == 422
+    assert client.patch(url, headers=hr, json={"bankIban": "AE07033123"}).status_code == 422
+    assert client.patch(url, headers=hr, json={"bankIban": "5331910104471098"}).json()["bankIban"] == "5331910104471098"
+    assert client.patch(url, headers=hr, json={"bankIban": "NA"}).json()["bankIban"] == ""
+    # loading from the sheet
+    data = {
+        "bank": [{"empNo": "SPW004", "mode": "Cash", "bankName": "Not Applicable", "iban": "NA"}, {"empNo": "NOPE"}]
+    }
+    db.expire_all()
+    assert load_bank_details(db, data) == {"employees": 1, "changed": 1, "not_found": 1}
+    assert load_bank_details(db, data)["changed"] == 0
