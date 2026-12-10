@@ -10,6 +10,8 @@ python -m app.seed --visas FILE         load the visit visa and cancelled visa l
                                         once: skipped when either list already has records
 python -m app.seed --leave-salary FILE  load leave salary payments (made by build_leave_salary.py), once:
                                         skipped when payments are already recorded
+python -m app.seed --replace-leave-salary FILE   load them again: removes the payments loaded from a file
+                                        before (payments HR recorded in the app are kept) and loads the file
 python -m app.seed --bank FILE          fill in bank details (mode, bank name, IBAN / card no) of existing employees
                                         by emp no (made by build_bank_data.py); can be run again
 python -m app.seed --logins             also create the manager, hr1 and hr2 logins with random passwords
@@ -24,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic.alias_generators import to_snake
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from app.clock import today
@@ -365,11 +367,15 @@ LINK_TICKETS_SQL = (
 )
 
 
-def load_leave_salary(db: Session, data: dict[str, Any]) -> tuple[int, list[str]] | None:
+def load_leave_salary(db: Session, data: dict[str, Any], replace: bool = False) -> tuple[int, list[str]] | None:
     """Loads leave salary payments. Does nothing (returns None) if any payment is already recorded.
+    With replace, first removes the payments an earlier load made (no created_by); payments HR
+    recorded in the app have created_by and are kept.
     A row names an employee ("empNo") or someone on the cancelled visa list ("cancelCode", else
     "cancelName"), so load the visas first. Returns the number loaded and the people not found."""
-    if db.scalar(select(LeaveSalaryPayment.id).limit(1)):
+    if replace:
+        db.execute(delete(LeaveSalaryPayment).where(LeaveSalaryPayment.created_by.is_(None)))
+    elif db.scalar(select(LeaveSalaryPayment.id).limit(1)):
         return None
     emp_ids = {no: i for no, i in db.execute(select(Employee.emp_no, Employee.id))}
     cancelled = list(db.execute(select(Cancellation.id, Cancellation.emp_code, Cancellation.full_name)))
@@ -525,6 +531,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     ap.add_argument("--visas", type=Path, help="JSON file with the visit visa and cancelled visa lists")
     ap.add_argument("--leave-salary", type=Path, help="JSON file with leave salary payments")
     ap.add_argument(
+        "--replace-leave-salary",
+        type=Path,
+        help="JSON file with leave salary payments: replaces the payments loaded before (keeps those HR recorded)",
+    )
+    ap.add_argument(
         "--update-employees",
         type=Path,
         help="master JSON file: update company, division, department, designation, nationality, gender, marital "
@@ -537,6 +548,8 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     args = ap.parse_args()
     if args.demo and args.data:
         ap.error("use --demo or --data, not both")
+    if args.leave_salary and args.replace_leave_salary:
+        ap.error("use --leave-salary or --replace-leave-salary, not both")
     with SessionLocal() as db:
         generated = run(db, args.demo, args.admin_password)
         made = seed_logins(db, args.logins_password) if args.logins and not args.demo else {}
@@ -557,6 +570,9 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         salary = None
         if args.leave_salary:
             salary = load_leave_salary(db, json.loads(args.leave_salary.read_text(encoding="utf-8")))
+        elif args.replace_leave_salary:
+            text = args.replace_leave_salary.read_text(encoding="utf-8")
+            salary = load_leave_salary(db, json.loads(text), replace=True)
         db.commit()
     print("Seed done.")  # noqa: T201
     if args.demo:
@@ -585,7 +601,7 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
             f"Bank details: {bank['employees']} employees, {bank['changed']} changed, "
             f"{bank['not_found']} in the file but not in the app (skipped)."
         )
-    if args.leave_salary:
+    if args.leave_salary or args.replace_leave_salary:
         if salary is None:
             print("Leave salary not loaded: payments are already recorded.")  # noqa: T201
         else:

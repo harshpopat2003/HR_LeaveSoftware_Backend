@@ -48,6 +48,24 @@ def test_seed_loader(db: Session) -> None:
     assert db.scalar(select(LeaveSalaryPayment.voucher)) == ""
 
 
+def test_seed_loader_replace(db: Session, client: TestClient, as_hr: dict[str, str], emp) -> None:
+    e = emp("SPW004")
+    data = {
+        "leaveSalary": [
+            {"empNo": "SPW004", "periodFrom": "2024-05-01", "periodTo": "2025-04-30", "paidOn": "2025-05-31"}
+        ]
+    }
+    assert load_leave_salary(db, data) == (1, [])
+    db.commit()
+    body = {"periodFrom": "2025-05-01", "periodTo": "2026-04-30", "paidOn": "2026-05-31"}
+    assert client.post(f"/api/v1/employees/{e.id}/leave-salary", json=body, headers=as_hr).status_code == 201
+    db.expire_all()
+    data["leaveSalary"][0]["voucher"] = "V-2"
+    assert load_leave_salary(db, data, replace=True) == (1, [])  # the loaded row is replaced, HR's row kept
+    rows = db.scalars(select(LeaveSalaryPayment).order_by(LeaveSalaryPayment.period_from)).all()
+    assert [(r.voucher, r.created_by is None) for r in rows] == [("V-2", True), ("", False)]
+
+
 def test_payment_for_cancelled_visa_person(client: TestClient, as_hr: dict[str, str], db: Session) -> None:
     from app.models import Cancellation
 
