@@ -252,6 +252,8 @@ class EmployeeBase(CamelIn):
     insurance_category: str = Field("", max_length=60)
     insurance_number: str = Field("", max_length=60)
     insurance_issuer: str = Field("", max_length=120)
+    # None: decided by the rule (no leave salary for SPE001, SPE003 and Emirati staff)
+    leave_salary_eligible: bool | None = None
     home_state: str = Field("", max_length=60)
     religion: str = Field("", max_length=40)
     family: str = Field("", max_length=20)
@@ -329,6 +331,7 @@ class EmployeePatch(CamelIn):
     insurance_category: str | None = Field(None, max_length=60)
     insurance_number: str | None = Field(None, max_length=60)
     insurance_issuer: str | None = Field(None, max_length=120)
+    leave_salary_eligible: bool | None = None
     home_state: str | None = Field(None, max_length=60)
     religion: str | None = Field(None, max_length=40)
     family: str | None = Field(None, max_length=20)
@@ -386,6 +389,7 @@ class EmployeeOut(Camel):
     insurance_category: str
     insurance_number: str
     insurance_issuer: str
+    leave_salary_eligible: bool
     home_state: str
     religion: str  # empty for users who may not see it (only Admin and HR do)
     family: str
@@ -1072,7 +1076,7 @@ class LeaveSalaryOut(Camel):
     person_status: str
     period_from: date | None
     period_to: date | None
-    paid_on: date
+    paid_on: date | None  # None: the paid date is not known
     voucher: str
     note: str
     recorded_by: str | None

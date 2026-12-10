@@ -143,9 +143,9 @@ def update_payment(
     x, e, c = _get(db, p, payment_id)
     before = audit.snap(x)
     for k, v in body.model_dump(exclude_unset=True).items():
-        if v is None and k == "paid_on":
+        if v is None and k == "paid_on" and x.paid_on is not None:  # a payment loaded without a date may stay so
             raise invalid(f"{k} cannot be empty.", {"field": k})
-        setattr(x, k, v if v is not None or k in ("period_from", "period_to") else "")
+        setattr(x, k, v if v is not None or k in ("period_from", "period_to", "paid_on") else "")
     _check(x)
     x.updated_by = p.id
     db.flush()

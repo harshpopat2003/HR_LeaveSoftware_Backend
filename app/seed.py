@@ -10,6 +10,9 @@ python -m app.seed --visas FILE         load the visit visa and cancelled visa l
                                         once: skipped when either list already has records
 python -m app.seed --leave-salary FILE  load leave salary payments (made by build_leave_salary.py), once:
                                         skipped when payments are already recorded
+python -m app.seed --add-leave-salary FILE  add more leave salary payments (same format; "paidOn" may be empty);
+    payments already recorded for the same person and months are skipped, so it is safe to rerun. A later
+    --replace-leave-salary removes these too: run --add-leave-salary again after it.
 python -m app.seed --replace-leave-salary FILE   load them again: removes the payments loaded from a file
                                         before (payments HR recorded in the app are kept) and loads the file
 python -m app.seed --bank FILE          fill in bank details (mode, bank name, IBAN / card no) of existing employees
@@ -56,7 +59,7 @@ from app.models import (
     User,
     VisitVisa,
 )
-from app.rules.leave_rules import DEFAULT_RULES, leave_days, open_end
+from app.rules.leave_rules import DEFAULT_RULES, leave_days, leave_salary_by_default, open_end
 from app.schemas import check_bank_account
 from app.security import hash_password
 
@@ -297,6 +300,7 @@ def load_data(db: Session, data: dict[str, Any]) -> bool:
             date_of_birth=_d(x.get("dateOfBirth", "")),
             visa_sponsor=x.get("visaSponsor", ""),
             division=x.get("division", ""),
+            leave_salary_eligible=leave_salary_by_default(x["empNo"], x["nationality"], x.get("division", "")),
             visa_file_number=x.get("visaFileNumber", ""),
             person_code=x.get("personCode", ""),
             home_state=x.get("homeState", ""),
@@ -416,7 +420,7 @@ def load_leave_salary(db: Session, data: dict[str, Any], replace: bool = False) 
                 cancellation_id=cancel_id,
                 period_from=date.fromisoformat(x["periodFrom"]) if x.get("periodFrom") else None,
                 period_to=date.fromisoformat(x["periodTo"]) if x.get("periodTo") else None,
-                paid_on=date.fromisoformat(x["paidOn"]),
+                paid_on=date.fromisoformat(x["paidOn"]) if x.get("paidOn") else None,
                 voucher=x.get("voucher", ""),
                 note=x.get("note", ""),
             )
@@ -424,6 +428,59 @@ def load_leave_salary(db: Session, data: dict[str, Any], replace: bool = False) 
         n += 1
     db.flush()
     return n, sorted(set(missing))
+
+
+def add_leave_salary(db: Session, data: dict[str, Any]) -> tuple[int, int, list[str]]:
+    """Adds leave salary payments to those already recorded (S, 2026-12-10: new entries after the first load).
+    Same file format as load_leave_salary; "paidOn" may be empty when the paid date is not known. A row whose
+    person already has a payment for the same months is skipped, so this is safe to rerun.
+    Returns (added, skipped, people not found)."""
+    emp_ids = {no: i for no, i in db.execute(select(Employee.emp_no, Employee.id))}
+    cancelled = list(db.execute(select(Cancellation.id, Cancellation.emp_code, Cancellation.full_name)))
+    by_code = {code.upper(): cid for cid, code, _ in cancelled if code}
+    by_name = {name.upper(): cid for cid, _, name in cancelled}
+    have = {
+        (e, c, f, t)
+        for e, c, f, t in db.execute(
+            select(
+                LeaveSalaryPayment.employee_id,
+                LeaveSalaryPayment.cancellation_id,
+                LeaveSalaryPayment.period_from,
+                LeaveSalaryPayment.period_to,
+            )
+        )
+    }
+    added, skipped, missing = 0, 0, []
+    for x in data["leaveSalary"]:
+        emp_id = emp_ids.get(x.get("empNo", ""))
+        cancel_id = None
+        if emp_id is None:
+            code, name = x.get("cancelCode", ""), x.get("cancelName", "")
+            cancel_id = by_code.get(code.upper()) if code else None
+            cancel_id = cancel_id or by_name.get(name.upper())
+        if emp_id is None and cancel_id is None:
+            missing.append(x.get("empNo") or x.get("cancelCode") or x.get("cancelName", "?"))
+            continue
+        start = date.fromisoformat(x["periodFrom"]) if x.get("periodFrom") else None
+        end = date.fromisoformat(x["periodTo"]) if x.get("periodTo") else None
+        if (emp_id, cancel_id, start, end) in have:
+            skipped += 1
+            continue
+        have.add((emp_id, cancel_id, start, end))
+        db.add(
+            LeaveSalaryPayment(
+                employee_id=emp_id,
+                cancellation_id=cancel_id,
+                period_from=start,
+                period_to=end,
+                paid_on=date.fromisoformat(x["paidOn"]) if x.get("paidOn") else None,
+                voucher=x.get("voucher", ""),
+                note=x.get("note", ""),
+            )
+        )
+        added += 1
+    db.flush()
+    return added, skipped, sorted(set(missing))
 
 
 UPDATE_FIELDS = {  # master JSON key -> employee column, for --update-employees
@@ -639,6 +696,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     ap.add_argument("--visas", type=Path, help="JSON file with the visit visa and cancelled visa lists")
     ap.add_argument("--leave-salary", type=Path, help="JSON file with leave salary payments")
     ap.add_argument(
+        "--add-leave-salary",
+        type=Path,
+        help="JSON file with more leave salary payments: adds them, skips those already recorded",
+    )
+    ap.add_argument(
         "--replace-leave-salary",
         type=Path,
         help="JSON file with leave salary payments: replaces the payments loaded before (keeps those HR recorded)",
@@ -689,6 +751,9 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         elif args.replace_leave_salary:
             text = args.replace_leave_salary.read_text(encoding="utf-8")
             salary = load_leave_salary(db, json.loads(text), replace=True)
+        extra = None
+        if args.add_leave_salary:
+            extra = add_leave_salary(db, json.loads(args.add_leave_salary.read_text(encoding="utf-8")))
         db.commit()
     print("Seed done.")  # noqa: T201
     if args.demo:
@@ -734,6 +799,10 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
             print(f"Loaded {salary[0]} leave salary payments.")  # noqa: T201
             if salary[1]:
                 print(f"Not found, skipped: {', '.join(salary[1])}")  # noqa: T201
+    if extra is not None:
+        print(f"Added {extra[0]} leave salary payments; {extra[1]} already recorded (skipped).")  # noqa: T201
+        if extra[2]:
+            print(f"Not found, skipped: {', '.join(extra[2])}")  # noqa: T201
 
 
 if __name__ == "__main__":

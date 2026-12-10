@@ -126,6 +126,8 @@ class Employee(Tracked, Base):
     insurance_category: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
     insurance_number: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
     insurance_issuer: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    # false for staff paid regularly who get no leave salary (S, 2026-12-10)
+    leave_salary_eligible: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     home_state: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
     religion: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")  # private: Admin and HR only
     family: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
@@ -326,7 +328,8 @@ class LeaveSalaryPayment(Tracked, Base):
     # both empty when the months are not known (only the paid date is on record)
     period_from: Mapped[date | None] = mapped_column(Date)
     period_to: Mapped[date | None] = mapped_column(Date)
-    paid_on: Mapped[date] = mapped_column(Date, nullable=False)
+    # empty when the paid date is not known (S, 2026-12-10)
+    paid_on: Mapped[date | None] = mapped_column(Date)
     voucher: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
     note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
 

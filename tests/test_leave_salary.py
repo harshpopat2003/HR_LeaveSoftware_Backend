@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import LeaveSalaryPayment
-from app.seed import load_leave_salary
+from app.seed import add_leave_salary, load_leave_salary
 
 
 def test_record_list_edit_delete(client: TestClient, as_hr: dict[str, str], emp) -> None:
@@ -113,3 +113,25 @@ def test_payment_without_months(client: TestClient, as_hr: dict[str, str], emp) 
     empty = {"periodFrom": None, "periodTo": None}
     r = client.patch(f"/api/v1/leave-salary/{x['id']}", json=empty, headers=as_hr)
     assert r.status_code == 200 and r.json()["periodTo"] is None
+
+
+def test_add_payments_without_paid_date(db: Session, client: TestClient, as_hr: dict[str, str], emp) -> None:
+    e = emp("SPW004")
+    first = {"empNo": "SPW004", "periodFrom": "2023-05-01", "periodTo": "2024-04-30", "paidOn": "2024-05-31"}
+    assert load_leave_salary(db, {"leaveSalary": [first]}) == (1, [])
+    more = [
+        first,  # already recorded: skipped
+        {"empNo": "SPW004", "periodFrom": "2024-05-01", "periodTo": "2025-04-30", "paidOn": None, "voucher": "SAL-9"},
+        {"empNo": "NOPE", "periodFrom": "2024-05-01", "periodTo": "2025-04-30"},
+    ]
+    assert add_leave_salary(db, {"leaveSalary": more}) == (1, 1, ["NOPE"])
+    assert add_leave_salary(db, {"leaveSalary": more}) == (0, 2, ["NOPE"])  # safe to rerun
+    db.commit()
+    rows = client.get(f"/api/v1/leave-salary?employee_id={e.id}", headers=as_hr).json()["items"]
+    blank = next(x for x in rows if x["voucher"] == "SAL-9")
+    assert blank["paidOn"] is None
+    # the payment with no date can be edited and keep no date, or be given one
+    r = client.patch(f"/api/v1/leave-salary/{blank['id']}", json={"note": "x", "paidOn": None}, headers=as_hr)
+    assert r.status_code == 200 and r.json()["paidOn"] is None
+    r = client.patch(f"/api/v1/leave-salary/{blank['id']}", json={"paidOn": "2026-11-30"}, headers=as_hr)
+    assert r.status_code == 200 and r.json()["paidOn"] == "2026-11-30"
