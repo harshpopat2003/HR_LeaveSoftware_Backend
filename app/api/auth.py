@@ -58,6 +58,12 @@ def save_preferences(
     return auth.save_preferences(db, p.user, body)
 
 
+@router.put("/me/menu", response_model=S.MeOut)
+def save_menu(body: S.MenuState, p: Principal = Depends(current_principal), db: Session = Depends(get_db)) -> S.MeOut:
+    """The signed-in user's pinned pages and folded headings in the sidebar."""
+    return auth.save_menu(db, p.user, body)
+
+
 @router.post("/change-password", status_code=204)
 def change_password(
     body: S.ChangePasswordIn, p: Principal = Depends(current_principal), db: Session = Depends(get_db)

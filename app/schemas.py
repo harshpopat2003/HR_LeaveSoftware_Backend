@@ -67,6 +67,21 @@ class Preferences(CamelIn):
     division: str | None = Field(None, max_length=60)
 
 
+class MenuState(CamelIn):
+    """The user's own sidebar: pages pinned (by path) and headings folded (by name). Kept on the server so
+    pins follow the person to every sign-in and every computer (S, 2026-12-10)."""
+
+    pinned: list[str] = Field(default_factory=list, max_length=50)
+    folded: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("pinned", "folded")
+    @classmethod
+    def _short(cls, v: list[str]) -> list[str]:
+        if any(len(x) > 80 for x in v):
+            raise ValueError("Each entry must be at most 80 characters.")
+        return list(dict.fromkeys(v))
+
+
 class MeOut(Camel):
     id: int
     username: str
@@ -78,6 +93,7 @@ class MeOut(Camel):
     all_companies: bool
     last_login_at: datetime | None = None
     preferences: Preferences = Preferences()
+    menu: MenuState = MenuState()
 
 
 class TokenOut(Camel):
@@ -246,6 +262,12 @@ class EmployeeBase(CamelIn):
     bank_name: str = Field("", max_length=100)
     bank_iban: str = Field("", max_length=40)
     bank_address: str = Field("", max_length=200)
+    home_bank_account_no: str = Field("", max_length=40)
+    home_bank_holder: str = Field("", max_length=120)
+    home_bank_name: str = Field("", max_length=120)
+    home_bank_branch: str = Field("", max_length=200)
+    home_bank_code: str = Field("", max_length=40)
+    home_bank_currency: str = Field("", max_length=10)
     emergency_contact_1: str = Field("", max_length=60)
     emergency_contact_2: str = Field("", max_length=60)
     medical_alerts: str = Field("", max_length=300)
@@ -317,6 +339,12 @@ class EmployeePatch(CamelIn):
     bank_name: str | None = Field(None, max_length=100)
     bank_iban: str | None = Field(None, max_length=40)
     bank_address: str | None = Field(None, max_length=200)
+    home_bank_account_no: str | None = Field(None, max_length=40)
+    home_bank_holder: str | None = Field(None, max_length=120)
+    home_bank_name: str | None = Field(None, max_length=120)
+    home_bank_branch: str | None = Field(None, max_length=200)
+    home_bank_code: str | None = Field(None, max_length=40)
+    home_bank_currency: str | None = Field(None, max_length=10)
     emergency_contact_1: str | None = Field(None, max_length=60)
     emergency_contact_2: str | None = Field(None, max_length=60)
     medical_alerts: str | None = Field(None, max_length=300)
@@ -368,6 +396,12 @@ class EmployeeOut(Camel):
     bank_name: str
     bank_iban: str
     bank_address: str
+    home_bank_account_no: str
+    home_bank_holder: str
+    home_bank_name: str
+    home_bank_branch: str
+    home_bank_code: str
+    home_bank_currency: str
     emergency_contact_1: str
     emergency_contact_2: str
     medical_alerts: str
@@ -1042,3 +1076,128 @@ class LeaveSalaryOut(Camel):
     voucher: str
     note: str
     recorded_by: str | None
+
+
+# ---------------------------------------------------------------- assets
+AssetFieldType = Literal["text", "number", "date"]
+
+
+class AssetField(CamelIn):
+    key: str = Field("", max_length=60)
+    label: str = Field(min_length=1, max_length=60)
+    type: AssetFieldType = "text"
+    required: bool = False
+    alert: bool = False  # warn before this date passes (dates only)
+
+
+class AssetCategoryIn(CamelIn):
+    name: str = Field(min_length=1, max_length=60)
+    code: str = Field(min_length=1, max_length=10, pattern=r"^[A-Za-z0-9]+$")
+    kind: Literal["item", "stock"] = "item"
+    fields: list[AssetField] = Field(default_factory=list, max_length=30)
+    is_active: bool = True
+
+
+class AssetCategoryPatch(CamelIn):
+    name: str | None = Field(None, min_length=1, max_length=60)
+    code: str | None = Field(None, min_length=1, max_length=10, pattern=r"^[A-Za-z0-9]+$")
+    fields: list[AssetField] | None = Field(None, max_length=30)
+    is_active: bool | None = None
+
+
+class AssetCategoryOut(Camel):
+    id: int
+    name: str
+    code: str
+    kind: str
+    fields: list[dict[str, Any]]
+    stock_count: int
+    sort_order: int
+    is_active: bool
+    total: int = 0
+    free: int = 0
+    assigned: int = 0
+
+
+class StockChangeIn(CamelIn):
+    change: int = Field(ge=-100000, le=100000)
+    note: str = Field("", max_length=500)
+
+
+class AssetIn(CamelIn):
+    category_id: int
+    code: str = Field(min_length=1, max_length=40)
+    name: str = Field("", max_length=150)
+    details: dict[str, Any] = Field(default_factory=dict)
+    notes: str = Field("", max_length=2000)
+    employee_id: int | None = None  # give it to someone right away
+    on_date: date | None = None
+
+
+class AssetPatch(CamelIn):
+    code: str | None = Field(None, min_length=1, max_length=40)
+    name: str | None = Field(None, max_length=150)
+    details: dict[str, Any] | None = None
+    notes: str | None = Field(None, max_length=2000)
+    # with someone who is not an employee; only for an asset no employee has. "" makes it free again.
+    holder_name: str | None = Field(None, max_length=120)
+
+
+class AssetGiveIn(CamelIn):
+    employee_id: int
+    on_date: date | None = None
+    note: str = Field("", max_length=500)
+
+
+class AssetRequestIn(CamelIn):
+    kind: Literal["returned", "transferred"]
+    to_employee_id: int | None = None
+    on_date: date | None = None
+    note: str = Field("", max_length=500)
+
+
+class AssetNoteIn(CamelIn):
+    note: str = Field("", max_length=500)
+
+
+class PersonRef(Camel):
+    id: int
+    emp_no: str
+    name: str
+
+
+class AssetMoveOut(Camel):
+    id: int
+    asset_id: int | None
+    asset_code: str
+    asset_name: str
+    category_id: int
+    category_name: str
+    kind: str
+    status: str
+    from_employee: PersonRef | None
+    to_employee: PersonRef | None
+    on_date: date
+    quantity: int
+    note: str
+    requested_by: str | None
+    requested_at: datetime
+    decided_by: str | None
+    decided_at: datetime | None
+    decision_note: str
+
+
+class AssetOut(Camel):
+    id: int
+    category_id: int
+    category_name: str
+    code: str
+    name: str
+    details: dict[str, Any]
+    status: str
+    employee: PersonRef | None
+    holder_name: str
+    assigned_on: date | None
+    notes: str
+    pending: AssetMoveOut | None = None
+    updated_at: datetime

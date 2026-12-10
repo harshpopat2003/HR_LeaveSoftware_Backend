@@ -36,12 +36,27 @@ def me(db: Session, user: User) -> S.MeOut:
         all_companies=p.company_ids is None,
         last_login_at=user.last_login_at,
         preferences=_prefs(user),
+        menu=_menu(user),
     )
+
+
+def _menu(user: User) -> S.MenuState:
+    try:
+        return S.MenuState.model_validate((user.preferences or {}).get("menu") or {})
+    except ValueError:
+        return S.MenuState()
+
+
+def save_menu(db: Session, user: User, menu: S.MenuState) -> S.MeOut:
+    """Pins and folded headings change often, so they are saved without an activity log entry."""
+    user.preferences = {**(user.preferences or {}), "menu": menu.model_dump()}
+    db.commit()
+    return me(db, user)
 
 
 def _prefs(user: User) -> S.Preferences:
     try:
-        return S.Preferences.model_validate(user.preferences or {})
+        return S.Preferences.model_validate({k: v for k, v in (user.preferences or {}).items() if k != "menu"})
     except ValueError:
         return S.Preferences()
 
@@ -51,7 +66,8 @@ def save_preferences(db: Session, user: User, prefs: S.Preferences) -> S.MeOut:
     if prefs.company_id is not None and (not p.sees(prefs.company_id) or db.get(Company, prefs.company_id) is None):
         raise AppError(422, "invalid", "You do not have access to that company.", {"field": "companyId"})
     before = _prefs(user).model_dump()
-    user.preferences = prefs.model_dump()
+    menu = (user.preferences or {}).get("menu")
+    user.preferences = {**prefs.model_dump(), **({"menu": menu} if menu else {})}
     audit.record(db, user.id, "preferences", "user", user.id, before=before, after=prefs.model_dump())
     db.commit()
     return me(db, user)

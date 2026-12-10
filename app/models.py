@@ -138,6 +138,14 @@ class Employee(Tracked, Base):
     bank_name: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
     bank_iban: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
     bank_address: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
+    # Bank account in the home country (S, 2026-12-10; private: Admin and HR only). home_bank_code is the
+    # IFSC, SWIFT or routing code, whatever the bank uses.
+    home_bank_account_no: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
+    home_bank_holder: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    home_bank_name: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    home_bank_branch: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
+    home_bank_code: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
+    home_bank_currency: Mapped[str] = mapped_column(String(10), nullable=False, server_default="")
     # The rest of the paper "Employee Detail Form" (private: Admin and HR only).
     emergency_contact_1: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
     emergency_contact_2: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
@@ -529,3 +537,82 @@ class Cancellation(Tracked, Base):
     last_working_day: Mapped[date | None] = mapped_column(Date)
     residence_cancel_date: Mapped[date | None] = mapped_column(Date)
     comments: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+
+
+# ---------------------------------------------------------------- assets (S, 2026-12-10)
+ASSET_KINDS = ("item", "stock")
+ASSET_STATUSES = ("free", "assigned", "returned", "retired")
+ASSET_MOVES = ("added", "assigned", "returned", "transferred", "retired", "stock")
+ASSET_MOVE_STATUSES = ("done", "pending", "approved", "rejected")
+
+
+class AssetCategory(Tracked, Base):
+    """A kind of asset (Laptop, Car, ...). 'fields' lists the details kept for it:
+    [{key, label, type: text|number|date, required, alert}]; alert = warn before that date passes.
+    'item' assets each have their own ID; 'stock' (keyboard and mouse) only counts what is left in the store,
+    and an asset row is made each time one is given to an employee."""
+
+    __tablename__ = "asset_categories"
+    __table_args__ = (CheckConstraint(_in("kind", ASSET_KINDS), name="ck_asset_categories_kind"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    name: Mapped[str] = mapped_column(String(60), unique=True, nullable=False)
+    code: Mapped[str] = mapped_column(String(10), unique=True, nullable=False)  # ID prefix, e.g. LAP
+    kind: Mapped[str] = mapped_column(String(10), nullable=False, server_default="item")
+    fields: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    stock_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+
+
+class Asset(Tracked, Base):
+    __tablename__ = "assets"
+    __table_args__ = (
+        CheckConstraint(_in("status", ASSET_STATUSES), name="ck_assets_status"),
+        CheckConstraint(
+            "(status = 'assigned') = (employee_id IS NOT NULL OR holder_name <> '')", name="ck_assets_holder"
+        ),
+        CheckConstraint("employee_id IS NULL OR holder_name = ''", name="ck_assets_one_holder"),
+        Index("ix_assets_category", "category_id"),
+        Index("ix_assets_employee", "employee_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    category_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("asset_categories.id", ondelete="RESTRICT"), nullable=False
+    )
+    code: Mapped[str] = mapped_column(String(40), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="free")
+    employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="RESTRICT"))
+    # allocated to someone who is not an employee, e.g. "Self (personal, private): Sachin Gadoya"
+    holder_name: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    assigned_on: Mapped[date | None] = mapped_column(Date)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+
+
+class AssetMovement(Tracked, Base):
+    """History of an asset. Giving a free asset, adding and retiring are 'done' at once; a return or a transfer
+    is 'pending' until a manager approves (then it is applied) or rejects it."""
+
+    __tablename__ = "asset_movements"
+    __table_args__ = (
+        CheckConstraint(_in("kind", ASSET_MOVES), name="ck_asset_movements_kind"),
+        CheckConstraint(_in("status", ASSET_MOVE_STATUSES), name="ck_asset_movements_status"),
+        Index("ix_asset_movements_asset", "asset_id"),
+        Index("ix_asset_movements_status", "status"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    asset_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("assets.id", ondelete="CASCADE"))
+    category_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("asset_categories.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(15), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="done")
+    from_employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="SET NULL"))
+    to_employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="SET NULL"))
+    on_date: Mapped[date] = mapped_column(Date, nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")  # stock changes only
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")

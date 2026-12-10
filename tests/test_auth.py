@@ -162,3 +162,18 @@ def test_each_user_keeps_own_preferences(client: TestClient, db: Session, as_hr:
     assert client.get("/api/v1/auth/me", headers=as_hr).json()["preferences"] == body
     assert client.put("/api/v1/auth/me/preferences", json={"theme": "blue"}, headers=as_hr).status_code == 422
     assert client.put("/api/v1/auth/me/preferences", json={"companyId": 999999}, headers=as_hr).status_code == 422
+
+
+def test_pins_are_kept_for_each_user(client: TestClient, as_hr: dict[str, str], as_admin: dict[str, str]) -> None:
+    me = client.get("/api/v1/auth/me", headers=as_hr).json()
+    assert me["menu"] == {"pinned": [], "folded": []}
+    body = {"pinned": ["/leaves", "/documents", "/leaves"], "folded": ["People"]}
+    r = client.put("/api/v1/auth/me/menu", json=body, headers=as_hr)
+    assert r.status_code == 200 and r.json()["menu"] == {"pinned": ["/leaves", "/documents"], "folded": ["People"]}
+    # kept after saving the other settings, and only for this user
+    r = client.put("/api/v1/auth/me/preferences", json={"theme": "dark"}, headers=as_hr)
+    assert r.status_code == 200 and r.json()["preferences"]["theme"] == "dark", r.text
+    again = client.get("/api/v1/auth/me", headers=as_hr).json()
+    assert again["menu"]["pinned"] == ["/leaves", "/documents"] and again["preferences"]["theme"] == "dark"
+    assert client.get("/api/v1/auth/me", headers=as_admin).json()["menu"]["pinned"] == []
+    assert client.put("/api/v1/auth/me/menu", json={"pinned": ["x" * 81]}, headers=as_hr).status_code == 422

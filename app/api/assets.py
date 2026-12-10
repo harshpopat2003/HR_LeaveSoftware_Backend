@@ -1,0 +1,568 @@
+"""Assets (S, 2026-12-10): categories with their own fields, assets and who has them, and the hand-over history.
+
+- Giving a free asset to an employee, adding, editing and retiring happen at once (assets.manage).
+- A return or a transfer to another employee is asked for (assets.manage) and only happens when a manager
+  approves it (assets.approve). Until then the asset stays with the person who has it.
+- 'stock' categories (keyboard and mouse) only count what is left in the store: giving one out makes an asset row
+  for that employee and takes one from the stock; an approved return puts it back.
+- The full history of an asset needs assets.history."""
+
+import re
+from datetime import date
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app import clock
+from app import schemas as S
+from app.db import get_db
+from app.deps import Principal, require
+from app.errors import conflict, invalid, not_found
+from app.models import Asset, AssetCategory, AssetMovement, Employee
+from app.services import audit, employees
+
+router = APIRouter(tags=["assets"])
+
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+# ---------------------------------------------------------------- helpers
+def _person(e: Employee | None) -> S.PersonRef | None:
+    return S.PersonRef(id=e.id, emp_no=e.emp_no, name=e.full_name) if e else None
+
+
+def _people(db: Session, ids: set[int | None]) -> dict[int, Employee]:
+    ids2 = {i for i in ids if i}
+    return {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_(ids2)))} if ids2 else {}
+
+
+def _key(label: str) -> str:
+    words = re.sub(r"[^A-Za-z0-9 ]", " ", label).lower().split()
+    return "".join(w.capitalize() if i else w for i, w in enumerate(words)) or "field"
+
+
+def _fields(fields: list[S.AssetField]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for f in fields:
+        key = f.key or _key(f.label)
+        if key in seen:
+            raise invalid(f'Two fields are called "{f.label}". Give each field its own name.', {"field": "fields"})
+        seen.add(key)
+        out.append(
+            {
+                "key": key,
+                "label": f.label,
+                "type": f.type,
+                "required": f.required,
+                "alert": f.alert and f.type == "date",
+            }
+        )
+    return out
+
+
+def _clean_details(cat: AssetCategory, details: dict[str, Any]) -> dict[str, Any]:
+    """Keeps only the category's fields; checks required fields, numbers and dates."""
+    out: dict[str, Any] = {}
+    for f in cat.fields:
+        v = details.get(f["key"])
+        v = "" if v is None else str(v).strip()
+        if not v:
+            if f.get("required"):
+                raise invalid(f"{f['label']} is required.", {"field": f["key"]})
+            continue
+        if f["type"] == "number" and not re.fullmatch(r"-?\d+(\.\d+)?", v):
+            raise invalid(f"{f['label']} must be a number.", {"field": f["key"]})
+        if f["type"] == "date":
+            try:
+                if not DATE_RE.match(v):
+                    raise ValueError
+                date.fromisoformat(v)
+            except ValueError:
+                raise invalid(f"{f['label']} must be a date (YYYY-MM-DD).", {"field": f["key"]}) from None
+        out[f["key"]] = v[:500]
+    return out
+
+
+def _category(db: Session, cat_id: int) -> AssetCategory:
+    c = db.get(AssetCategory, cat_id)
+    if c is None:
+        raise not_found("Asset category")
+    return c
+
+
+def _asset(db: Session, asset_id: int) -> Asset:
+    a = db.get(Asset, asset_id)
+    if a is None:
+        raise not_found("Asset")
+    return a
+
+
+def _check_code(db: Session, code: str, exclude: int | None = None) -> None:
+    q = select(Asset.id).where(func.lower(Asset.code) == code.lower())
+    if exclude:
+        q = q.where(Asset.id != exclude)
+    if db.scalar(q):
+        raise conflict(f"Another asset already has the ID {code}.", {"field": "code"})
+
+
+def _next_code(db: Session, cat: AssetCategory) -> str:
+    n = 0
+    for code in db.scalars(select(Asset.code).where(Asset.code.ilike(f"{cat.code}-%"))):
+        m = re.fullmatch(rf"{re.escape(cat.code)}-(\d+)", code, re.I)
+        if m:
+            n = max(n, int(m.group(1)))
+    return f"{cat.code}-{n + 1:03d}"
+
+
+def _pending(db: Session, asset_id: int) -> AssetMovement | None:
+    return db.scalar(select(AssetMovement).where(AssetMovement.asset_id == asset_id, AssetMovement.status == "pending"))
+
+
+def _move_out(db: Session, moves: list[AssetMovement]) -> list[S.AssetMoveOut]:
+    people = _people(db, {m.from_employee_id for m in moves} | {m.to_employee_id for m in moves})
+    users = employees.user_names(db, {m.created_by for m in moves} | {m.decided_by for m in moves})
+    assets = {a.id: a for a in db.scalars(select(Asset).where(Asset.id.in_({m.asset_id for m in moves if m.asset_id})))}
+    cats = {c.id: c.name for c in db.scalars(select(AssetCategory))}
+    out = []
+    for m in moves:
+        a = assets.get(m.asset_id) if m.asset_id else None
+        out.append(
+            S.AssetMoveOut(
+                id=m.id,
+                asset_id=m.asset_id,
+                asset_code=a.code if a else "",
+                asset_name=a.name if a else "",
+                category_id=m.category_id,
+                category_name=cats.get(m.category_id, ""),
+                kind=m.kind,
+                status=m.status,
+                from_employee=_person(people.get(m.from_employee_id)) if m.from_employee_id else None,
+                to_employee=_person(people.get(m.to_employee_id)) if m.to_employee_id else None,
+                on_date=m.on_date,
+                quantity=m.quantity,
+                note=m.note,
+                requested_by=users.get(m.created_by) if m.created_by else None,
+                requested_at=m.created_at,
+                decided_by=users.get(m.decided_by) if m.decided_by else None,
+                decided_at=m.decided_at,
+                decision_note=m.decision_note,
+            )
+        )
+    return out
+
+
+def _asset_out(db: Session, assets: list[Asset]) -> list[S.AssetOut]:
+    people = _people(db, {a.employee_id for a in assets})
+    cats = {c.id: c.name for c in db.scalars(select(AssetCategory))}
+    ids = [a.id for a in assets]
+    pend = list(
+        db.scalars(select(AssetMovement).where(AssetMovement.asset_id.in_(ids), AssetMovement.status == "pending"))
+    )
+    pend_out = {m.asset_id: o for m, o in zip(pend, _move_out(db, pend), strict=True)}
+    return [
+        S.AssetOut(
+            id=a.id,
+            category_id=a.category_id,
+            category_name=cats.get(a.category_id, ""),
+            code=a.code,
+            name=a.name,
+            details=a.details,
+            status=a.status,
+            employee=_person(people.get(a.employee_id)) if a.employee_id else None,
+            holder_name=a.holder_name,
+            assigned_on=a.assigned_on,
+            notes=a.notes,
+            pending=pend_out.get(a.id),
+            updated_at=a.updated_at,
+        )
+        for a in assets
+    ]
+
+
+def _move(db: Session, p: Principal, **kw: Any) -> AssetMovement:
+    m = AssetMovement(created_by=p.id, updated_by=p.id, **kw)
+    db.add(m)
+    db.flush()
+    return m
+
+
+def _label(a: Asset) -> str:
+    return f"{a.code} {a.name}".strip()
+
+
+# ---------------------------------------------------------------- categories
+@router.get("/asset-categories", response_model=list[S.AssetCategoryOut])
+def list_categories(
+    p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)
+) -> list[S.AssetCategoryOut]:
+    counts: dict[tuple[int, str], int] = {
+        (c, s): n
+        for c, s, n in db.execute(
+            select(Asset.category_id, Asset.status, func.count()).group_by(Asset.category_id, Asset.status)
+        )
+    }
+    out = []
+    for c in db.scalars(select(AssetCategory).order_by(AssetCategory.sort_order, AssetCategory.id)):
+        o = S.AssetCategoryOut.model_validate(c)
+        o.free = counts.get((c.id, "free"), 0)
+        o.assigned = counts.get((c.id, "assigned"), 0)
+        o.total = o.free + o.assigned
+        out.append(o)
+    return out
+
+
+@router.post("/asset-categories", response_model=S.AssetCategoryOut, status_code=201)
+def create_category(
+    body: S.AssetCategoryIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
+) -> S.AssetCategoryOut:
+    code = body.code.upper()
+    if db.scalar(select(AssetCategory.id).where(func.lower(AssetCategory.name) == body.name.lower())):
+        raise conflict(f"There is already a category called {body.name}.", {"field": "name"})
+    if db.scalar(select(AssetCategory.id).where(AssetCategory.code == code)):
+        raise conflict(f"Another category already uses the ID start {code}.", {"field": "code"})
+    order = (db.scalar(select(func.max(AssetCategory.sort_order))) or 0) + 1
+    c = AssetCategory(
+        name=body.name, code=code, kind=body.kind, fields=_fields(body.fields), is_active=body.is_active,
+        sort_order=order, created_by=p.id, updated_by=p.id,
+    )  # fmt: skip
+    db.add(c)
+    db.flush()
+    audit.record(
+        db, p.id, "create", "asset_category", c.id, None, after=audit.snap(c), label=f"Asset category {c.name}"
+    )
+    db.commit()
+    return S.AssetCategoryOut.model_validate(c)
+
+
+@router.patch("/asset-categories/{cat_id}", response_model=S.AssetCategoryOut)
+def update_category(
+    cat_id: int,
+    body: S.AssetCategoryPatch,
+    p: Principal = Depends(require("assets.manage")),
+    db: Session = Depends(get_db),
+) -> S.AssetCategoryOut:
+    c = _category(db, cat_id)
+    before = audit.snap(c)
+    if body.name is not None and body.name != c.name:
+        if db.scalar(
+            select(AssetCategory.id).where(
+                func.lower(AssetCategory.name) == body.name.lower(), AssetCategory.id != c.id
+            )
+        ):
+            raise conflict(f"There is already a category called {body.name}.", {"field": "name"})
+        c.name = body.name
+    if body.code is not None and body.code.upper() != c.code:
+        code = body.code.upper()
+        if db.scalar(select(AssetCategory.id).where(AssetCategory.code == code, AssetCategory.id != c.id)):
+            raise conflict(f"Another category already uses the ID start {code}.", {"field": "code"})
+        c.code = code
+    if body.fields is not None:
+        c.fields = _fields(body.fields)  # details of removed fields stay on the assets but are no longer shown
+    if body.is_active is not None:
+        c.is_active = body.is_active
+    c.updated_by = p.id
+    db.flush()
+    audit.record(
+        db, p.id, "update", "asset_category", c.id, None, before, audit.snap(c), label=f"Asset category {c.name}"
+    )
+    db.commit()
+    return S.AssetCategoryOut.model_validate(c)
+
+
+@router.post("/asset-categories/{cat_id}/stock", response_model=S.AssetCategoryOut)
+def change_stock(
+    cat_id: int, body: S.StockChangeIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
+) -> S.AssetCategoryOut:
+    """Adds to (or, with a negative number, takes from) the store count of a stock category."""
+    c = _category(db, cat_id)
+    if c.kind != "stock":
+        raise invalid("Only stock categories keep a count.")
+    if body.change == 0:
+        raise invalid("Give how many to add or take away.", {"field": "change"})
+    if c.stock_count + body.change < 0:
+        raise invalid(f"Only {c.stock_count} left in stock.", {"field": "change"})
+    c.stock_count += body.change
+    _move(db, p, category_id=c.id, kind="stock", quantity=body.change, note=body.note, on_date=clock.today())
+    audit.record(
+        db, p.id, "update", "asset_category", c.id, None, label=f"{c.name}: stock {body.change:+d}, now {c.stock_count}"
+    )
+    db.commit()
+    return S.AssetCategoryOut.model_validate(c)
+
+
+@router.post("/asset-categories/{cat_id}/give", response_model=S.AssetOut, status_code=201)
+def give_from_stock(
+    cat_id: int, body: S.AssetGiveIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
+) -> S.AssetOut:
+    """Gives one from a stock category (keyboard and mouse) to an employee."""
+    c = _category(db, cat_id)
+    if c.kind != "stock":
+        raise invalid("Only stock categories are given out from the store count.")
+    if c.stock_count < 1:
+        raise invalid(f"No {c.name.lower()} left in stock. Add stock first.")
+    e = employees.get(db, p, body.employee_id)
+    on = body.on_date or clock.today()
+    c.stock_count -= 1
+    a = Asset(
+        category_id=c.id, code=_next_code(db, c), name=c.name, status="assigned", employee_id=e.id, assigned_on=on,
+        created_by=p.id, updated_by=p.id,
+    )  # fmt: skip
+    db.add(a)
+    db.flush()
+    _move(db, p, asset_id=a.id, category_id=c.id, kind="assigned", to_employee_id=e.id, on_date=on, note=body.note)
+    audit.record(db, p.id, "create", "asset", a.id, e.company_id, label=f"{c.name} given to {e.emp_no} {e.full_name}")
+    db.commit()
+    return _asset_out(db, [a])[0]
+
+
+# ---------------------------------------------------------------- assets
+@router.get("/assets", response_model=list[S.AssetOut])
+def list_assets(
+    category_id: int | None = None,
+    employee_id: int | None = None,
+    status: str | None = Query(None, pattern="^(free|assigned|returned|retired|current)$"),
+    p: Principal = Depends(require("assets.view")),
+    db: Session = Depends(get_db),
+) -> list[S.AssetOut]:
+    """status=current: free and assigned (not returned stock items or retired assets)."""
+    q = select(Asset)
+    if category_id is not None:
+        q = q.where(Asset.category_id == category_id)
+    if employee_id is not None:
+        q = q.where(Asset.employee_id == employee_id)
+    if status == "current":
+        q = q.where(Asset.status.in_(("free", "assigned")))
+    elif status:
+        q = q.where(Asset.status == status)
+    return _asset_out(db, list(db.scalars(q.order_by(Asset.category_id, Asset.code))))
+
+
+@router.get("/assets/next-code")
+def next_code(
+    category_id: int, p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)
+) -> dict[str, str]:
+    return {"code": _next_code(db, _category(db, category_id))}
+
+
+@router.get("/assets/{asset_id}", response_model=S.AssetOut)
+def get_asset(
+    asset_id: int, p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)
+) -> S.AssetOut:
+    return _asset_out(db, [_asset(db, asset_id)])[0]
+
+
+@router.post("/assets", response_model=S.AssetOut, status_code=201)
+def create_asset(
+    body: S.AssetIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
+) -> S.AssetOut:
+    c = _category(db, body.category_id)
+    if c.kind == "stock":
+        raise invalid(f"{c.name} is counted as stock: add stock or give one to an employee instead.")
+    _check_code(db, body.code)
+    a = Asset(
+        category_id=c.id, code=body.code, name=body.name, details=_clean_details(c, body.details), notes=body.notes,
+        status="free", created_by=p.id, updated_by=p.id,
+    )  # fmt: skip
+    db.add(a)
+    db.flush()
+    on = body.on_date or clock.today()
+    _move(db, p, asset_id=a.id, category_id=c.id, kind="added", on_date=on)
+    company_id = None
+    if body.employee_id:
+        e = employees.get(db, p, body.employee_id)
+        a.status, a.employee_id, a.assigned_on, company_id = "assigned", e.id, on, e.company_id
+        _move(db, p, asset_id=a.id, category_id=c.id, kind="assigned", to_employee_id=e.id, on_date=on)
+    db.flush()
+    audit.record(db, p.id, "create", "asset", a.id, company_id, after=audit.snap(a), label=f"Asset {_label(a)} added")
+    db.commit()
+    return _asset_out(db, [a])[0]
+
+
+@router.patch("/assets/{asset_id}", response_model=S.AssetOut)
+def update_asset(
+    asset_id: int, body: S.AssetPatch, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
+) -> S.AssetOut:
+    a = _asset(db, asset_id)
+    c = _category(db, a.category_id)
+    before = audit.snap(a)
+    if body.code is not None and body.code != a.code:
+        _check_code(db, body.code, a.id)
+        a.code = body.code
+    if body.name is not None:
+        a.name = body.name
+    if body.details is not None:
+        kept = {k: v for k, v in a.details.items() if k not in {f["key"] for f in c.fields}}  # fields removed since
+        a.details = {**kept, **_clean_details(c, body.details)}
+    if body.notes is not None:
+        a.notes = body.notes
+    if body.holder_name is not None and body.holder_name.strip() != a.holder_name:
+        if a.employee_id is not None or a.status not in ("free", "assigned"):
+            raise conflict("Only a free asset, or one not with an employee, can be given to someone outside.")
+        a.holder_name = body.holder_name.strip()
+        a.status = "assigned" if a.holder_name else "free"
+        a.assigned_on = (a.assigned_on or clock.today()) if a.holder_name else None
+    a.updated_by = p.id
+    db.flush()
+    audit.record(db, p.id, "update", "asset", a.id, None, before, audit.snap(a), label=f"Asset {_label(a)} edited")
+    db.commit()
+    return _asset_out(db, [a])[0]
+
+
+@router.post("/assets/{asset_id}/give", response_model=S.AssetOut)
+def give_asset(
+    asset_id: int, body: S.AssetGiveIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
+) -> S.AssetOut:
+    """Gives a free asset to an employee (no approval needed: nobody had it)."""
+    a = _asset(db, asset_id)
+    if a.status != "free":
+        raise conflict("Only a free asset can be given out. Ask for a transfer instead.")
+    e = employees.get(db, p, body.employee_id)
+    on = body.on_date or clock.today()
+    a.status, a.employee_id, a.assigned_on, a.updated_by = "assigned", e.id, on, p.id
+    _move(
+        db,
+        p,
+        asset_id=a.id,
+        category_id=a.category_id,
+        kind="assigned",
+        to_employee_id=e.id,
+        on_date=on,
+        note=body.note,
+    )
+    audit.record(
+        db, p.id, "update", "asset", a.id, e.company_id, label=f"Asset {_label(a)} given to {e.emp_no} {e.full_name}"
+    )
+    db.commit()
+    return _asset_out(db, [a])[0]
+
+
+@router.post("/assets/{asset_id}/requests", response_model=S.AssetMoveOut, status_code=201)
+def request_move(
+    asset_id: int,
+    body: S.AssetRequestIn,
+    p: Principal = Depends(require("assets.manage")),
+    db: Session = Depends(get_db),
+) -> S.AssetMoveOut:
+    """Asks for a return (hand back) or a transfer to another employee. A manager approves it."""
+    a = _asset(db, asset_id)
+    if a.status != "assigned" or a.employee_id is None:
+        raise conflict("Only an asset that someone has can be handed back or transferred.")
+    if _pending(db, a.id):
+        raise conflict("This asset already has a hand-over waiting for approval.")
+    to_id = None
+    if body.kind == "transferred":
+        if not body.to_employee_id:
+            raise invalid("Choose who gets the asset.", {"field": "toEmployeeId"})
+        if body.to_employee_id == a.employee_id:
+            raise invalid("The asset is already with this person.", {"field": "toEmployeeId"})
+        to_id = employees.get(db, p, body.to_employee_id).id
+    m = _move(
+        db, p, asset_id=a.id, category_id=a.category_id, kind=body.kind, status="pending",
+        from_employee_id=a.employee_id, to_employee_id=to_id, on_date=body.on_date or clock.today(), note=body.note,
+    )  # fmt: skip
+    what = "return" if body.kind == "returned" else "transfer"
+    audit.record(db, p.id, "create", "asset_movement", m.id, None, label=f"Asset {_label(a)}: {what} asked for")
+    db.commit()
+    return _move_out(db, [m])[0]
+
+
+@router.post("/assets/{asset_id}/retire", response_model=S.AssetOut)
+def retire_asset(
+    asset_id: int, body: S.AssetNoteIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
+) -> S.AssetOut:
+    """Takes a free asset out of use (sold, broken, lost). Its history is kept."""
+    a = _asset(db, asset_id)
+    if a.status != "free":
+        raise conflict("Only a free asset can be retired. Have it handed back first.")
+    a.status, a.updated_by = "retired", p.id
+    _move(db, p, asset_id=a.id, category_id=a.category_id, kind="retired", on_date=clock.today(), note=body.note)
+    audit.record(db, p.id, "update", "asset", a.id, None, label=f"Asset {_label(a)} retired")
+    db.commit()
+    return _asset_out(db, [a])[0]
+
+
+@router.get("/assets/{asset_id}/history", response_model=list[S.AssetMoveOut])
+def asset_history(
+    asset_id: int, p: Principal = Depends(require("assets.history")), db: Session = Depends(get_db)
+) -> list[S.AssetMoveOut]:
+    _asset(db, asset_id)
+    moves = list(
+        db.scalars(select(AssetMovement).where(AssetMovement.asset_id == asset_id).order_by(AssetMovement.id.desc()))
+    )
+    return _move_out(db, moves)
+
+
+# ---------------------------------------------------------------- hand-over requests
+@router.get("/asset-requests", response_model=list[S.AssetMoveOut])
+def list_requests(
+    status: str = Query("pending", pattern="^(pending|approved|rejected)$"),
+    p: Principal = Depends(require("assets.view")),
+    db: Session = Depends(get_db),
+) -> list[S.AssetMoveOut]:
+    moves = list(
+        db.scalars(
+            select(AssetMovement).where(AssetMovement.status == status).order_by(AssetMovement.id.desc()).limit(500)
+        )
+    )
+    return _move_out(db, moves)
+
+
+def _decide(db: Session, p: Principal, move_id: int) -> tuple[AssetMovement, Asset]:
+    m = db.get(AssetMovement, move_id)
+    if m is None or m.asset_id is None:
+        raise not_found("Hand-over request")
+    if m.status != "pending":
+        raise conflict("This request has already been decided.")
+    return m, _asset(db, m.asset_id)
+
+
+@router.post("/asset-requests/{move_id}/approve", response_model=S.AssetMoveOut)
+def approve_request(
+    move_id: int, body: S.AssetNoteIn, p: Principal = Depends(require("assets.approve")), db: Session = Depends(get_db)
+) -> S.AssetMoveOut:
+    m, a = _decide(db, p, move_id)
+    if a.employee_id != m.from_employee_id:
+        raise conflict("The asset has changed hands since this was asked for. Reject it and ask again.")
+    if m.kind == "returned":
+        c = _category(db, a.category_id)
+        if c.kind == "stock":
+            a.status, a.employee_id = "returned", None
+            c.stock_count += 1
+        else:
+            a.status, a.employee_id = "free", None
+        a.assigned_on = None
+    else:
+        a.employee_id, a.assigned_on = m.to_employee_id, m.on_date
+    a.updated_by = p.id
+    m.status, m.decided_by, m.decided_at, m.decision_note = "approved", p.id, clock.now_utc(), body.note
+    what = "return" if m.kind == "returned" else "transfer"
+    audit.record(db, p.id, "approve", "asset_movement", m.id, None, label=f"Asset {_label(a)}: {what} approved")
+    db.commit()
+    return _move_out(db, [m])[0]
+
+
+@router.post("/asset-requests/{move_id}/reject", response_model=S.AssetMoveOut)
+def reject_request(
+    move_id: int, body: S.AssetNoteIn, p: Principal = Depends(require("assets.approve")), db: Session = Depends(get_db)
+) -> S.AssetMoveOut:
+    m, a = _decide(db, p, move_id)
+    m.status, m.decided_by, m.decided_at, m.decision_note = "rejected", p.id, clock.now_utc(), body.note
+    what = "return" if m.kind == "returned" else "transfer"
+    audit.record(db, p.id, "reject", "asset_movement", m.id, None, label=f"Asset {_label(a)}: {what} rejected")
+    db.commit()
+    return _move_out(db, [m])[0]
+
+
+@router.post("/asset-requests/{move_id}/cancel", response_model=S.AssetMoveOut)
+def cancel_request(
+    move_id: int, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
+) -> S.AssetMoveOut:
+    """Withdraws a request that is still waiting (by the person who asked, or anyone with assets.manage)."""
+    m, a = _decide(db, p, move_id)
+    m.status, m.decided_by, m.decided_at, m.decision_note = "rejected", p.id, clock.now_utc(), "Withdrawn"
+    audit.record(db, p.id, "update", "asset_movement", m.id, None, label=f"Asset {_label(a)}: request withdrawn")
+    db.commit()
+    return _move_out(db, [m])[0]

@@ -120,12 +120,12 @@ def test_deactivating_a_user_ends_their_sessions(client: TestClient, as_admin: d
 def test_roles(client: TestClient, as_admin: dict[str, str], db: Session) -> None:
     roles = {r["key"]: r for r in client.get("/api/v1/roles", headers=as_admin).json()}
     assert set(roles) == {"administrator", "manager", "hr"}
-    assert len(roles["administrator"]["permissions"]) == 14 and roles["hr"]["userCount"] == 2
+    assert len(roles["administrator"]["permissions"]) == 18 and roles["hr"]["userCount"] == 2
     assert (
         "leaves.approve" in roles["manager"]["permissions"] and "employees.edit" not in roles["manager"]["permissions"]
     )
     perms = client.get("/api/v1/permissions", headers=as_admin).json()
-    assert len(perms) == 14
+    assert len(perms) == 18
     r = client.post(
         "/api/v1/roles",
         json={"key": "auditor", "name": "Auditor", "permissions": ["dashboard.view", "data.export"]},

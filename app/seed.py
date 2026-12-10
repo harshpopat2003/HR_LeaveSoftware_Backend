@@ -14,6 +14,10 @@ python -m app.seed --replace-leave-salary FILE   load them again: removes the pa
                                         before (payments HR recorded in the app are kept) and loads the file
 python -m app.seed --bank FILE          fill in bank details (mode, bank name, IBAN / card no) of existing employees
                                         by emp no (made by build_bank_data.py); can be run again
+python -m app.seed --home-bank FILE     fill in home country bank details of existing employees by emp no
+                                        (made by build_home_bank_data.py); can be run again
+python -m app.seed --assets FILE        add assets from the old asset list (made by build_assets_data.py); assets whose
+                                        ID is already in the app are left alone, so it can be run again
 python -m app.seed --logins             also create the manager, hr1 and hr2 logins with random passwords
 python -m app.seed --logins --logins-password X   the same, all three with password X
 """
@@ -33,6 +37,9 @@ from app.clock import today
 from app.db import SessionLocal
 from app.models import (
     AirTicket,
+    Asset,
+    AssetCategory,
+    AssetMovement,
     Cancellation,
     Company,
     Department,
@@ -70,6 +77,10 @@ PERMISSIONS = [
     ("documents.edit", "Update and renew passports, Emirates IDs and visas", "Documents"),
     ("visas.manage", "Manage visit visas, make employees and cancel visas", "Visas"),
     ("reports.view", "View and download reports", "Reports"),
+    ("assets.view", "View assets and who has them", "Assets"),
+    ("assets.manage", "Add, edit and give out assets; ask for returns and transfers", "Assets"),
+    ("assets.approve", "Approve asset returns and transfers", "Assets"),
+    ("assets.history", "See the full history of an asset", "Assets"),
 ]
 
 ROLES: list[tuple[str, str, str, list[str]]] = [
@@ -91,6 +102,9 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "data.export",
             "documents.view",
             "reports.view",
+            "assets.view",
+            "assets.approve",
+            "assets.history",
         ],
     ),
     (
@@ -108,6 +122,9 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "documents.edit",
             "visas.manage",
             "reports.view",
+            "assets.view",
+            "assets.manage",
+            "assets.history",
         ],
     ),
 ]
@@ -461,6 +478,97 @@ def load_bank_details(db: Session, data: dict[str, Any]) -> dict[str, int]:
     return counts
 
 
+HOME_BANK_FIELDS = {
+    "accountNo": "home_bank_account_no",
+    "holder": "home_bank_holder",
+    "bankName": "home_bank_name",
+    "branch": "home_bank_branch",
+    "code": "home_bank_code",
+    "currency": "home_bank_currency",
+}
+
+
+def load_home_bank_details(db: Session, data: dict[str, Any]) -> dict[str, int]:
+    """Sets the home country bank details of existing employees (by emp no) from a JSON file made by
+    build_home_bank_data.py. Overwrites those six fields; nothing else on the employee changes. Returns counts."""
+    emps = {e.emp_no: e for e in db.scalars(select(Employee))}
+    counts = {"employees": 0, "changed": 0, "not_found": 0}
+    for x in data["homeBank"]:
+        e = emps.get(x["empNo"])
+        if e is None:
+            counts["not_found"] += 1
+            continue
+        counts["employees"] += 1
+        new = {c: str(x.get(k, "")).strip() for k, c in HOME_BANK_FIELDS.items()}
+        if any(getattr(e, c) != v for c, v in new.items()):
+            for c, v in new.items():
+                setattr(e, c, v)
+            counts["changed"] += 1
+    db.flush()
+    return counts
+
+
+def load_assets(db: Session, data: dict[str, Any]) -> dict[str, int]:
+    """Adds assets from a JSON file made by build_assets_data.py or build_vehicles_data.py. Adds the file's fields to
+    the category when it does not have them yet, and renames the category's fields the file lists.
+    An asset whose ID is already in the app is skipped. Each asset gets an "added" history line,
+    and an "assigned" one when it is with an employee. Returns counts."""
+    cats = {c.name.lower(): c for c in db.scalars(select(AssetCategory))}
+    emps = {no: i for no, i in db.execute(select(Employee.emp_no, Employee.id))}
+    have = {c.lower() for c in db.scalars(select(Asset.code))}
+    counts = {"added": 0, "given": 0, "skipped": 0, "no_employee": 0}
+    for x in data["assets"]:
+        cat = cats.get(x["category"].lower())
+        if cat is None:
+            raise SystemExit(f"No asset category called {x['category']!r} in the app.")
+        wanted = {f["key"]: f for f in data.get("fields", [])}
+        # the category's own fields keep their place and settings but take the file's label (S renames them)
+        fields = [{**f, "label": wanted[f["key"]]["label"]} if f["key"] in wanted else f for f in cat.fields]
+        # a new field goes right after the field before it in the file, so related fields stay together
+        prev = None
+        for f in data.get("fields", []):
+            if f["key"] not in {x["key"] for x in fields}:
+                at = 0 if prev is None else next((i + 1 for i, x in enumerate(fields) if x["key"] == prev), len(fields))
+                fields.insert(at, {"required": False, **f, "alert": bool(f.get("alert")) and f.get("type") == "date"})
+            prev = f["key"]
+        if fields != cat.fields:
+            cat.fields = fields
+        if x["code"].lower() in have:
+            counts["skipped"] += 1
+            continue
+        have.add(x["code"].lower())
+        emp_id = emps.get(x["empNo"]) if x.get("empNo") else None
+        if x.get("empNo") and emp_id is None:
+            counts["no_employee"] += 1
+        added_on = date.fromisoformat(x["addedOn"]) if x.get("addedOn") else date.today()
+        given_on = date.fromisoformat(x["assignedOn"]) if x.get("assignedOn") else added_on
+        holder = "" if emp_id else x.get("holder", "")  # with someone who is not an employee
+        a = Asset(
+            category_id=cat.id, code=x["code"], name=x.get("name", ""), details=x.get("details", {}),
+            notes=x.get("notes", ""), status="assigned" if emp_id or holder else "free", employee_id=emp_id,
+            holder_name=holder, assigned_on=given_on if emp_id or holder else None,
+        )  # fmt: skip
+        db.add(a)
+        db.flush()
+        note = data.get("note", "Loaded from the old asset list")
+        db.add(AssetMovement(asset_id=a.id, category_id=cat.id, kind="added", on_date=added_on, note=note))
+        if emp_id:
+            db.add(
+                AssetMovement(
+                    asset_id=a.id,
+                    category_id=cat.id,
+                    kind="assigned",
+                    to_employee_id=emp_id,
+                    on_date=given_on,
+                    note=note,
+                )  # fmt: skip
+            )
+            counts["given"] += 1
+        counts["added"] += 1
+    db.flush()
+    return counts
+
+
 def load_visas(db: Session, data: dict[str, Any]) -> bool:
     """Loads the visit visa list and the cancelled visa list. Does nothing (returns False) if either list
     already has records, so it can only run once."""
@@ -542,6 +650,8 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         "status and branch "
         "of existing employees (keeps all other data)",
     )
+    ap.add_argument("--assets", type=Path, help="JSON file with assets from the old asset list (build_assets_data.py)")
+    ap.add_argument("--home-bank", type=Path, help="JSON file with home country bank details (build_home_bank_data.py)")
     ap.add_argument("--bank", type=Path, help="JSON file with bank details of employees (build_bank_data.py)")
     ap.add_argument("--logins", action="store_true", help="create manager, hr1 and hr2 with random passwords")
     ap.add_argument("--logins-password", help="password for manager, hr1 and hr2 instead of random ones")
@@ -567,6 +677,12 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         bank = None
         if args.bank:
             bank = load_bank_details(db, json.loads(args.bank.read_text(encoding="utf-8")))
+        home_bank = None
+        if args.home_bank:
+            home_bank = load_home_bank_details(db, json.loads(args.home_bank.read_text(encoding="utf-8")))
+        assets = None
+        if args.assets:
+            assets = load_assets(db, json.loads(args.assets.read_text(encoding="utf-8")))
         salary = None
         if args.leave_salary:
             salary = load_leave_salary(db, json.loads(args.leave_salary.read_text(encoding="utf-8")))
@@ -600,6 +716,16 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print(  # noqa: T201
             f"Bank details: {bank['employees']} employees, {bank['changed']} changed, "
             f"{bank['not_found']} in the file but not in the app (skipped)."
+        )
+    if assets is not None:
+        print(  # noqa: T201
+            f"Assets: {assets['added']} added ({assets['given']} given to employees), {assets['skipped']} already in "
+            f"the app (left alone), {assets['no_employee']} for an emp no not in the app (added as free)."
+        )
+    if home_bank is not None:
+        print(  # noqa: T201
+            f"Home country bank details: {home_bank['employees']} employees, {home_bank['changed']} changed, "
+            f"{home_bank['not_found']} in the file but not in the app (skipped)."
         )
     if args.leave_salary or args.replace_leave_salary:
         if salary is None:

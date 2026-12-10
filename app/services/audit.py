@@ -59,6 +59,9 @@ AREAS = {
     "cancellation": "Visas",
     "rule_set": "Rules",
     "export": "Exports",
+    "asset": "Assets",
+    "asset_category": "Assets",
+    "asset_movement": "Assets",
 }
 
 

@@ -280,6 +280,35 @@ def test_bank_details(client: TestClient, db: Session, as_hr: dict[str, str], as
     assert load_bank_details(db, data)["changed"] == 0
 
 
+def test_home_bank_details(client: TestClient, db: Session, as_hr: dict[str, str], as_manager: dict[str, str]) -> None:
+    from app.models import Employee
+    from app.seed import load_home_bank_details
+
+    e = db.scalar(select(Employee).where(Employee.emp_no == "SPW004"))
+    assert e is not None
+    url = f"/api/v1/employees/{e.id}"
+    body = {
+        "homeBankAccountNo": "27701000005137",
+        "homeBankHolder": "AMEENA BIWI",
+        "homeBankName": "INDIAN OVERSEAS BANK",
+        "homeBankBranch": "VEERACHOLAN",
+        "homeBankCode": "IOBA0000277",
+        "homeBankCurrency": "INR",
+    }
+    r = client.patch(url, headers=as_hr, json=body)
+    assert r.status_code == 200, r.text
+    assert {k: r.json()[k] for k in body} == body
+    # private: managers don't see it
+    assert client.get(url, headers=as_manager).json()["homeBankAccountNo"] == ""
+    # loading from the sheet
+    data = {"homeBank": [{"empNo": "SPW004", "accountNo": "1", "currency": "INR"}, {"empNo": "NOPE"}]}
+    db.expire_all()
+    assert load_home_bank_details(db, data) == {"employees": 1, "changed": 1, "not_found": 1}
+    assert load_home_bank_details(db, data)["changed"] == 0
+    db.expire_all()
+    assert client.get(url, headers=as_hr).json()["homeBankHolder"] == ""
+
+
 def test_employee_detail_form(
     client: TestClient, db: Session, as_hr: dict[str, str], as_manager: dict[str, str]
 ) -> None:

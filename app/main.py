@@ -10,6 +10,7 @@ from app import __version__, errors
 from app.api import (
     activity,
     admin,
+    assets,
     auth,
     companies,
     dashboard,
@@ -108,6 +109,7 @@ def create_app() -> FastAPI:
         reports,
         admin,
         activity,
+        assets,
     )
     for module in modules:
         app.include_router(module.router, prefix=API_PREFIX)
