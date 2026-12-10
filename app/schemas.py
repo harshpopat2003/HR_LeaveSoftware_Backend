@@ -233,6 +233,9 @@ class EmployeeBase(CamelIn):
     division: str = Field("", max_length=40)
     visa_file_number: str = Field("", max_length=50)
     person_code: str = Field("", max_length=30)
+    insurance_category: str = Field("", max_length=60)
+    insurance_number: str = Field("", max_length=60)
+    insurance_issuer: str = Field("", max_length=120)
     home_state: str = Field("", max_length=60)
     religion: str = Field("", max_length=40)
     family: str = Field("", max_length=20)
@@ -301,6 +304,9 @@ class EmployeePatch(CamelIn):
     division: str | None = Field(None, max_length=40)
     visa_file_number: str | None = Field(None, max_length=50)
     person_code: str | None = Field(None, max_length=30)
+    insurance_category: str | None = Field(None, max_length=60)
+    insurance_number: str | None = Field(None, max_length=60)
+    insurance_issuer: str | None = Field(None, max_length=120)
     home_state: str | None = Field(None, max_length=60)
     religion: str | None = Field(None, max_length=40)
     family: str | None = Field(None, max_length=20)
@@ -349,6 +355,9 @@ class EmployeeOut(Camel):
     division: str
     visa_file_number: str
     person_code: str
+    insurance_category: str
+    insurance_number: str
+    insurance_issuer: str
     home_state: str
     religion: str  # empty for users who may not see it (only Admin and HR do)
     family: str

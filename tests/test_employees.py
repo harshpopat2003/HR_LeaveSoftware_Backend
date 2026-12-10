@@ -171,6 +171,9 @@ MASTER_FIELDS = {
     "division": "PLASTIC",
     "visaFileNumber": "201/2024/1234567",
     "personCode": "10012345678901",
+    "insuranceCategory": "Basic",
+    "insuranceNumber": "MED-55443",
+    "insuranceIssuer": "Daman",
     "homeState": "KERALA",
     "religion": "HINDU",
     "family": "1+2",
@@ -201,6 +204,11 @@ def test_master_sheet_fields_and_new_documents(
         f"/api/v1/employees/{e['id']}", json={"visaSponsor": "OWN VISA", "division": "TRADING"}, headers=as_hr
     ).json()
     assert patched["visaSponsor"] == "OWN VISA" and patched["division"] == "TRADING"
+    assert (patched["insuranceCategory"], patched["insuranceNumber"], patched["insuranceIssuer"]) == (
+        "Basic",
+        "MED-55443",
+        "Daman",
+    )
     # found by the full name, and the search result shows the visa sponsor
     hits = client.get("/api/v1/employees/search?q=kumar person", headers=as_hr).json()
     assert hits[0]["empNo"] == "SPW900" and hits[0]["visaSponsor"] == "OWN VISA" and hits[0]["division"] == "TRADING"

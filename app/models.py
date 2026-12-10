@@ -122,6 +122,10 @@ class Employee(Tracked, Base):
     division: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
     visa_file_number: Mapped[str] = mapped_column(String(50), nullable=False, server_default="")
     person_code: Mapped[str] = mapped_column(String(30), nullable=False, server_default="")
+    # medical insurance (S, 2026-12-10)
+    insurance_category: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    insurance_number: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    insurance_issuer: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
     home_state: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
     religion: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")  # private: Admin and HR only
     family: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
