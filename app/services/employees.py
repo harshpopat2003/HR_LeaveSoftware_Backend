@@ -102,6 +102,8 @@ def create(db: Session, p: Principal, body: S.EmployeeCreate) -> Employee:
     if len(types) != len(set(types)):
         raise invalid("Each document type can be given once.", {"field": "documents"})
     data = body.model_dump(exclude={"documents"})
+    if data["leave_salary_eligible"] is None:
+        data["leave_salary_eligible"] = R.leave_salary_by_default(body.emp_no, body.nationality, body.division)
     e = Employee(**data, created_by=p.id, updated_by=p.id)
     e.documents = [EmployeeDocument(**d.model_dump(), created_by=p.id, updated_by=p.id) for d in body.documents]
     db.add(e)
@@ -112,7 +114,16 @@ def create(db: Session, p: Principal, body: S.EmployeeCreate) -> Employee:
 
 def update(db: Session, p: Principal, e: Employee, body: S.EmployeePatch) -> Employee:
     changes = body.model_dump(exclude_unset=True)
-    for k in ("company_id", "department_id", "emp_no", "first_name", "category", "joining_date", "status"):
+    for k in (
+        "company_id",
+        "department_id",
+        "emp_no",
+        "first_name",
+        "category",
+        "joining_date",
+        "status",
+        "leave_salary_eligible",
+    ):
         if k in changes and changes[k] is None:
             raise invalid(f"{k} cannot be empty.", {"field": k})
     before = audit.snap(e)

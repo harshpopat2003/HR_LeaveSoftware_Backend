@@ -380,3 +380,19 @@ def document_status(
 def next_leave_plan(category: str, end: date, rules: RulesConfig = DEFAULT_RULES) -> date:
     """End of an annual leave + the leave cycle, like the PLAN column of the HR sheet."""
     return add_years(end, 1 if category == "A" else rules.categoryB_cycleYears)
+
+
+# ---------------------------------------------------------------- leave salary
+# Staff who are paid regularly and get no leave salary (S, 2026-12-10): SPE001, SPE003 and all Emirati staff.
+# Used only to fill employees.leave_salary_eligible for a new employee when nothing is given; after that the
+# stored field decides, and HR can change it on the employee form.
+NO_LEAVE_SALARY = ("SPE001", "SPE003")
+
+
+def is_emirati(nationality: str, division: str) -> bool:
+    n = nationality.strip().upper()
+    return n.startswith("EMIRATI") or n.startswith("UAE") or division.strip().upper() == "EMIRATI"
+
+
+def leave_salary_by_default(emp_no: str, nationality: str, division: str) -> bool:
+    return emp_no.strip().upper() not in NO_LEAVE_SALARY and not is_emirati(nationality, division)

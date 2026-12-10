@@ -338,3 +338,20 @@ def test_employee_detail_form(
     # at most 10 dependants
     many = {"dependants": [{"name": f"x{i}"} for i in range(11)]}
     assert client.patch(url, headers=as_hr, json=many).status_code == 422
+
+
+def test_leave_salary_eligible(client: TestClient, db: Session, as_hr: dict[str, str]) -> None:
+    # set by the rule when not given: no leave salary for SPE001, SPE003 and Emirati staff
+    r = client.post("/api/v1/employees", json=new_employee(db), headers=as_hr)
+    assert r.status_code == 201 and r.json()["leaveSalaryEligible"] is True
+    r = client.post("/api/v1/employees", json=new_employee(db, empNo="SPW901", nationality="EMIRATI"), headers=as_hr)
+    assert r.json()["leaveSalaryEligible"] is False
+    r = client.post("/api/v1/employees", json=new_employee(db, empNo="SPE003"), headers=as_hr)
+    assert r.json()["leaveSalaryEligible"] is False
+    body = new_employee(db, empNo="SPW902", division="EMIRATI", leaveSalaryEligible=True)
+    r = client.post("/api/v1/employees", json=body, headers=as_hr)
+    assert r.json()["leaveSalaryEligible"] is True  # what HR chose wins
+    # HR can change it; it cannot be emptied
+    url = f"/api/v1/employees/{r.json()['id']}"
+    assert client.patch(url, json={"leaveSalaryEligible": False}, headers=as_hr).json()["leaveSalaryEligible"] is False
+    assert client.patch(url, json={"leaveSalaryEligible": None}, headers=as_hr).status_code == 422

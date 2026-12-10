@@ -78,6 +78,7 @@ def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = Tr
         insurance_category=e.insurance_category,
         insurance_number=e.insurance_number,
         insurance_issuer=e.insurance_issuer,
+        leave_salary_eligible=e.leave_salary_eligible,
         home_state=e.home_state,
         religion=e.religion if private else "",
         family=e.family,
