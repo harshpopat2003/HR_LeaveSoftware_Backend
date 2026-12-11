@@ -94,6 +94,12 @@ class MeOut(Camel):
     last_login_at: datetime | None = None
     preferences: Preferences = Preferences()
     menu: MenuState = MenuState()
+    employee_id: int | None = None  # the employee this login belongs to (Employee role)
+    leave_approval: str | None = None  # manager | hr | finance, or none
+    approves_leave: bool = False  # gives a leave approval (or is the System Administrator)
+    approves_assets: bool = False  # approves asset hand-overs (assets.approve, or set on an asset category)
+    # the line under the name in the sidebar: "SPE122 · SALES EXECUTIVE" for an employee's login, else the role
+    subtitle: str = ""
 
 
 class TokenOut(Camel):
@@ -243,6 +249,7 @@ class EmployeeBase(CamelIn):
     email: str = Field("", max_length=200)
     status: EmployeeStatus = "active"
     leaving_date: date | None = None
+    last_increment_date: date | None = None
     legal_name: str = Field("", max_length=200)
     date_of_birth: date | None = None
     visa_sponsor: str = Field("", max_length=150)
@@ -254,6 +261,8 @@ class EmployeeBase(CamelIn):
     insurance_issuer: str = Field("", max_length=120)
     # None: decided by the rule (no leave salary for SPE001, SPE003 and Emirati staff)
     leave_salary_eligible: bool | None = None
+    accommodation_id: int | None = None
+    accommodation_room_id: int | None = None
     home_state: str = Field("", max_length=60)
     religion: str = Field("", max_length=40)
     family: str = Field("", max_length=20)
@@ -322,6 +331,7 @@ class EmployeePatch(CamelIn):
     email: str | None = Field(None, max_length=200)
     status: EmployeeStatus | None = None
     leaving_date: date | None = None
+    last_increment_date: date | None = None
     legal_name: str | None = Field(None, max_length=200)
     date_of_birth: date | None = None
     visa_sponsor: str | None = Field(None, max_length=150)
@@ -332,6 +342,8 @@ class EmployeePatch(CamelIn):
     insurance_number: str | None = Field(None, max_length=60)
     insurance_issuer: str | None = Field(None, max_length=120)
     leave_salary_eligible: bool | None = None
+    accommodation_id: int | None = None
+    accommodation_room_id: int | None = None
     home_state: str | None = Field(None, max_length=60)
     religion: str | None = Field(None, max_length=40)
     family: str | None = Field(None, max_length=20)
@@ -380,6 +392,7 @@ class EmployeeOut(Camel):
     email: str
     status: str
     leaving_date: date | None
+    last_increment_date: date | None = None
     legal_name: str
     date_of_birth: date | None
     visa_sponsor: str
@@ -390,6 +403,7 @@ class EmployeeOut(Camel):
     insurance_number: str
     insurance_issuer: str
     leave_salary_eligible: bool
+    accommodation: "AccommodationBrief | None" = None
     home_state: str
     religion: str  # empty for users who may not see it (only Admin and HR do)
     family: str
@@ -543,6 +557,44 @@ class LeaveIn(CamelIn):
     passport_collected_on: date | None = None
 
 
+class SelfLeaveIn(CamelIn):
+    """A leave an employee applies for from their own login: the employee's part of the paper form only.
+    It is saved as pending and goes to the managers' approvals like any other leave."""
+
+    leave_type: str = Field(min_length=1, max_length=30)
+    start_date: date
+    end_date: date
+    reason: str = Field("", max_length=2000)
+    contact_home: str = Field("", max_length=40)
+    contact_alternate: str = Field("", max_length=40)
+    leave_salary_requested: bool | None = None
+    travel_from: str = Field("", max_length=80)
+    travel_to: str = Field("", max_length=80)
+    supervisor_name: str = Field("", max_length=150)
+    supervisor_designation: str = Field("", max_length=150)
+    alternate_employee_id: int | None = None
+    last_working_date: date | None = None
+    rejoining_date: date | None = None
+
+
+class Colleague(Camel):
+    """Just enough to pick the alternate staff on the employee's own leave form."""
+
+    id: int
+    emp_no: str
+    name: str
+    designation: str
+
+
+class SelfOverview(Camel):
+    """What the employee's home page shows, worked out on the server."""
+
+    summary: "EmployeeSummary"
+    leaves: list["LeaveOut"]
+    leave_types: list["LeaveTypeOut"]
+    can_apply: bool  # only an active employee can apply
+
+
 class LeavePreviewIn(LeaveIn):
     exclude_id: int | None = None
 
@@ -573,12 +625,40 @@ class LeavePatch(CamelIn):
     passport_collected_on: date | None = None
 
 
-class DecisionIn(CamelIn):
+class StepPartIn(CamelIn):
+    """What HR or Finance fills in on a leave, when approving or later. Only the signing step's fields are used."""
+
+    last_working_date: date | None = None
+    rejoining_date: date | None = None
+    departure_date: date | None = None
+    arrival_date: date | None = None
+    ticket_provided: bool | None = None
+    ticket_note: str | None = Field(None, max_length=500)
+    liabilities_outstanding: bool | None = None
+    liabilities_note: str | None = Field(None, max_length=300)
+    passport_released_on: date | None = None
+    passport_collected_on: date | None = None
+
+
+class DecisionIn(StepPartIn):
     note: str = Field("", max_length=2000)
+    step: str | None = None  # manager | hr | finance; empty = every open step this login can sign
 
 
 class RejectIn(CamelIn):
     note: str = Field(min_length=1, max_length=2000)
+    step: str | None = None
+
+
+class LeaveStepOut(Camel):
+    """One department's approval of a leave."""
+
+    step: str
+    label: str
+    status: str  # waiting | approved | rejected
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    note: str = ""
 
 
 class ValidationOut(Camel):
@@ -605,6 +685,9 @@ class LeaveOut(Camel):
     decided_by: str | None
     decided_at: datetime | None
     decision_note: str
+    approvals: list[LeaveStepOut]  # empty for leaves decided before the three-step approval
+    my_steps: list[str] = []  # the steps the signed-in login can sign now
+    my_parts: list[str] = []  # hr / finance: the parts of an approved leave this login can still update
     ticket_provided: bool | None
     ticket_note: str
     contact_home: str
@@ -630,6 +713,14 @@ class LeaveOut(Camel):
 class LeaveSaved(Camel):
     leave: LeaveOut
     warnings: list[str]
+
+
+class FollowUp(Camel):
+    """An approved leave with details its department still has to fill."""
+
+    leave: LeaveOut
+    step: str
+    missing: list[str]
 
 
 class ApprovalRow(Camel):
@@ -786,6 +877,12 @@ class UserOut(Camel):
     companies: list[CompanyRef]
     all_companies: bool
     created_at: datetime
+    employee: "PersonRef | None" = None  # the employee this login belongs to (Employee role)
+    leave_approval: str | None = None  # manager | hr | finance: the leave approval this person gives
+    asset_categories: list[str] = []  # asset categories whose hand-overs this person approves
+
+
+LeaveApproval = Literal["manager", "hr", "finance"]
 
 
 class UserIn(CamelIn):
@@ -795,6 +892,8 @@ class UserIn(CamelIn):
     password: str = Field(min_length=8, max_length=200)
     role_id: int
     company_ids: list[int] = []
+    employee_id: int | None = None  # needed for the Employee role
+    leave_approval: LeaveApproval | None = None  # which leave approval this person gives
 
 
 class UserPatch(CamelIn):
@@ -803,6 +902,13 @@ class UserPatch(CamelIn):
     role_id: int | None = None
     is_active: bool | None = None
     unlock: bool | None = None
+    employee_id: int | None = None  # None with the field sent: no employee
+    leave_approval: LeaveApproval | None = None  # None with the field sent: gives no leave approval
+
+
+class UserRemoved(Camel):
+    removed: bool  # deleted
+    switched_off: bool  # has activity in the log, so switched off instead
 
 
 class ResetPasswordIn(CamelIn):
@@ -1100,6 +1206,7 @@ class AssetCategoryIn(CamelIn):
     kind: Literal["item", "stock"] = "item"
     fields: list[AssetField] = Field(default_factory=list, max_length=30)
     is_active: bool = True
+    approver_role_id: int | None = None  # the role whose people approve this category's hand-overs
 
 
 class AssetCategoryPatch(CamelIn):
@@ -1107,6 +1214,7 @@ class AssetCategoryPatch(CamelIn):
     code: str | None = Field(None, min_length=1, max_length=10, pattern=r"^[A-Za-z0-9]+$")
     fields: list[AssetField] | None = Field(None, max_length=30)
     is_active: bool | None = None
+    approver_role_id: int | None = None  # None with the field sent: anyone with assets.approve
 
 
 class AssetCategoryOut(Camel):
@@ -1121,6 +1229,8 @@ class AssetCategoryOut(Camel):
     total: int = 0
     free: int = 0
     assigned: int = 0
+    approver_role_id: int | None = None
+    approver_role: str | None = None  # the role's name
 
 
 class StockChangeIn(CamelIn):
@@ -1164,6 +1274,21 @@ class AssetNoteIn(CamelIn):
     note: str = Field("", max_length=500)
 
 
+class SelfHandBackIn(CamelIn):
+    """An employee asking to hand an asset back (S, 2026-12-11: say when, and why)."""
+
+    on_date: date  # the day they want to hand it over
+    reason: str = Field(min_length=1, max_length=60)
+    condition: str = Field(min_length=1, max_length=60)
+    note: str = Field("", max_length=400)
+
+
+class HandBackOptions(Camel):
+    reasons: list[str]
+    conditions: list[str]
+    latest_days: int  # how far ahead the date may be
+
+
 class PersonRef(Camel):
     id: int
     emp_no: str
@@ -1189,6 +1314,27 @@ class AssetMoveOut(Camel):
     decided_by: str | None
     decided_at: datetime | None
     decision_note: str
+    can_decide: bool = False  # the signed-in person approves this request
+
+
+class ApproverOption(Camel):
+    id: int
+    name: str
+
+
+class AssetFieldValue(Camel):
+    key: str
+    label: str
+    type: str  # text | number | date
+    value: Any
+
+
+class SelfAssetOut(Camel):
+    """One asset the employee has, with its fields labelled and the movements that involve this employee."""
+
+    asset: "AssetOut"
+    fields: list[AssetFieldValue]
+    history: list[AssetMoveOut]
 
 
 class AssetOut(Camel):
@@ -1205,3 +1351,108 @@ class AssetOut(Camel):
     notes: str
     pending: AssetMoveOut | None = None
     updated_at: datetime
+
+
+# ---------------------------------------------------------------- accommodation (S, 2026-12-11)
+AccommodationKind = Literal["company", "outside"]
+
+
+class AccommodationIn(CamelIn):
+    kind: AccommodationKind
+    name: str = Field(min_length=1, max_length=120)
+    building: str = Field("", max_length=120)
+    flat_no: str = Field("", max_length=40)
+    street: str = Field("", max_length=120)
+    area: str = Field("", max_length=120)
+    city: str = Field("", max_length=60)
+    map_link: str = Field("", max_length=500)
+    contact_no: str = Field("", max_length=60)
+    contract_no: str = Field("", max_length=60)
+    tenancy_start: date | None = None
+    tenancy_end: date | None = None
+    notes: str = Field("", max_length=2000)
+
+
+class AccommodationPatch(CamelIn):
+    name: str | None = Field(None, min_length=1, max_length=120)
+    building: str | None = Field(None, max_length=120)
+    flat_no: str | None = Field(None, max_length=40)
+    street: str | None = Field(None, max_length=120)
+    area: str | None = Field(None, max_length=120)
+    city: str | None = Field(None, max_length=60)
+    map_link: str | None = Field(None, max_length=500)
+    contact_no: str | None = Field(None, max_length=60)
+    contract_no: str | None = Field(None, max_length=60)
+    tenancy_start: date | None = None
+    tenancy_end: date | None = None
+    notes: str | None = Field(None, max_length=2000)
+
+
+class RoomIn(CamelIn):
+    room_no: str = Field(min_length=1, max_length=30)
+    beds: int | None = Field(None, ge=1, le=50)
+
+
+class RoomPatch(CamelIn):
+    room_no: str | None = Field(None, min_length=1, max_length=30)
+    beds: int | None = Field(None, ge=1, le=50)
+
+
+class RoomOut(Camel):
+    id: int
+    room_no: str
+    beds: int | None
+    occupants: int
+
+
+class OccupantOut(Camel):
+    id: int
+    emp_no: str
+    name: str
+    room_id: int | None
+    room_no: str
+
+
+class AccommodationOut(Camel):
+    id: int
+    kind: AccommodationKind
+    name: str
+    building: str
+    flat_no: str
+    street: str
+    area: str
+    city: str
+    address: str  # the address fields joined, for showing
+    map_link: str
+    contact_no: str
+    contract_no: str
+    tenancy_start: date | None
+    tenancy_end: date | None
+    tenancy_days_left: int | None  # worked out on the server
+    tenancy_level: Literal["none", "expired", "soon", "ok"]
+    notes: str
+    rooms: list[RoomOut]
+    beds: int | None  # all rooms' beds, None while any room's beds are not given
+    occupants: list[OccupantOut]
+
+
+class AccommodationBrief(Camel):
+    """Where one employee lives, for the employee page and the employee's own page."""
+
+    id: int
+    kind: AccommodationKind
+    name: str
+    room_id: int | None
+    room_no: str
+    address: str
+    map_link: str
+    contact_no: str
+    tenancy_end: date | None
+    tenancy_days_left: int | None
+    tenancy_level: Literal["none", "expired", "soon", "ok"]
+
+
+EmployeeOut.model_rebuild()
+UserOut.model_rebuild()
+SelfOverview.model_rebuild()
+SelfAssetOut.model_rebuild()

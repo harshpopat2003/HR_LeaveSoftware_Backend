@@ -9,7 +9,7 @@ from app import schemas as S
 from app.db import get_db
 from app.deps import Principal, current_principal, ensure_company, require
 from app.errors import conflict, forbidden, invalid, not_found
-from app.models import Company, Permission, Role, RolePermission, RuleSet, User, UserCompanyAccess
+from app.models import AuditLog, Company, Employee, Permission, Role, RolePermission, RuleSet, User, UserCompanyAccess
 from app.rules.leave_rules import RulesConfig
 from app.security import hash_password
 from app.services import audit, present
@@ -51,6 +51,30 @@ def _active_admins(db: Session, exclude: int | None = None) -> int:
     return db.scalar(q) or 0
 
 
+EMPLOYEE_ROLE = "employee"
+
+
+def _link_employee(db: Session, u: User, role: Role, employee_id: int | None) -> None:
+    """An Employee login must belong to one employee, and an employee has at most one login. Other roles are not
+    linked to an employee."""
+    if role.key != EMPLOYEE_ROLE:
+        u.employee_id = None
+        return
+    if employee_id is None:
+        raise invalid("Choose the employee this login is for.", {"field": "employeeId"})
+    if db.get(Employee, employee_id) is None:
+        raise invalid("Unknown employee.", {"field": "employeeId"})
+    other = db.scalar(select(User.username).where(User.employee_id == employee_id, User.id != u.id))
+    if other:
+        raise conflict(f"This employee already has a login ({other}).")
+    u.employee_id = employee_id
+
+
+def _check_approval(u: User, role: Role) -> None:
+    if u.leave_approval and role.key == EMPLOYEE_ROLE:
+        raise invalid("An employee's own login cannot approve leave.", {"field": "leaveApproval"})
+
+
 def _save_user(db: Session) -> None:
     try:
         db.flush()
@@ -75,8 +99,11 @@ def create_user(
         email=body.email,
         password_hash=hash_password(body.password),
         role_id=role.id,
+        leave_approval=body.leave_approval,
     )
     u.companies = _companies(db, body.company_ids)
+    _link_employee(db, u, role, body.employee_id)
+    _check_approval(u, role)
     db.add(u)
     _save_user(db)
     audit.record(db, p.id, "create", "user", u.id, after=audit.snap(u) | {"companies": body.company_ids})
@@ -110,10 +137,15 @@ def update_user(
         u.email = changes["email"]
     if changes.get("role_id"):
         u.role_id = _role(db, changes["role_id"]).id
+    if changes.get("role_id") or "employee_id" in changes:
+        _link_employee(db, u, _role(db, u.role_id), changes.get("employee_id", u.employee_id))
+    if "leave_approval" in changes:
+        u.leave_approval = changes["leave_approval"]
     if changes.get("is_active") is not None:
         u.is_active = changes["is_active"]
         if not u.is_active:
             revoke_all(db, u.id)
+    _check_approval(u, _role(db, u.role_id))
     if changes.get("unlock"):
         u.locked_until = None
         u.failed_logins = 0
@@ -122,6 +154,41 @@ def update_user(
     audit.record(db, p.id, "update", "user", u.id, before=before, after=audit.snap(u))
     db.commit()
     return present.user_out(u)
+
+
+@router.delete("/users/{user_id}", response_model=S.UserRemoved)
+def delete_user(
+    user_id: int, p: Principal = Depends(require("users.manage")), db: Session = Depends(get_db)
+) -> S.UserRemoved:
+    """Removes a login (S, 2026-12-11: e.g. a second HR officer not needed). A login that already has entries in
+    the activity log cannot be deleted (the log never changes), so it is switched off instead and no longer listed."""
+    u = _get_user(db, user_id)
+    if u.id == p.id:
+        raise conflict("You cannot remove your own login.")
+    if u.role.key == ADMIN_ROLE and _active_admins(db, exclude=u.id) == 0:
+        raise conflict("At least one active System Administrator must remain.")
+    used = db.scalar(select(AuditLog.id).where(AuditLog.user_id == u.id).limit(1)) is not None
+    if used:
+        before = audit.snap(u)
+        u.is_active = False
+        u.leave_approval = None
+        revoke_all(db, u.id)
+        db.flush()
+        audit.record(
+            db,
+            p.id,
+            "update",
+            "user",
+            u.id,
+            before=before,
+            after=audit.snap(u),
+            label=f"Login {u.username} removed (switched off)",
+        )
+    else:
+        audit.record(db, p.id, "delete", "user", u.id, before=audit.snap(u), label=f"Login {u.username} removed")
+        db.delete(u)
+    db.commit()
+    return S.UserRemoved(removed=not used, switched_off=used)
 
 
 @router.post("/users/{user_id}/reset-password", status_code=204)

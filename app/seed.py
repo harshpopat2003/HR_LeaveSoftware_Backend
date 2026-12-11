@@ -21,6 +21,9 @@ python -m app.seed --home-bank FILE     fill in home country bank details of exi
                                         (made by build_home_bank_data.py); can be run again
 python -m app.seed --assets FILE        add assets from the old asset list (made by build_assets_data.py); assets whose
                                         ID is already in the app are left alone, so it can be run again
+python -m app.seed --employee-login SPE097 [--employee-password X]   a login with the Employee role for that
+                                        employee (username = emp no in small letters); sees only their own details
+                                        and assets. A random password is printed once when none is given.
 python -m app.seed --logins             also create the manager, hr1 and hr2 logins with random passwords
 python -m app.seed --logins --logins-password X   the same, all three with password X
 """
@@ -71,7 +74,6 @@ PERMISSIONS = [
     ("employees.edit", "Add and edit employees", "Employees"),
     ("leaves.view", "View leaves", "Leave"),
     ("leaves.edit", "Add and edit leaves", "Leave"),
-    ("leaves.approve", "Approve or reject leave", "Leave"),
     ("users.manage", "Manage user logins", "Administration"),
     ("roles.manage", "Create roles and set permissions", "Administration"),
     ("rules.edit", "Edit leave and ticket rules", "Administration"),
@@ -84,24 +86,25 @@ PERMISSIONS = [
     ("assets.manage", "Add, edit and give out assets; ask for returns and transfers", "Assets"),
     ("assets.approve", "Approve asset returns and transfers", "Assets"),
     ("assets.history", "See the full history of an asset", "Assets"),
+    ("self.view", "See own details and assets, ask to hand back own assets", "My account"),
 ]
+SELF_ONLY = {"self.view"}  # only for the Employee role: an admin's login is not an employee's
 
 ROLES: list[tuple[str, str, str, list[str]]] = [
     (
         "administrator",
         "System Administrator",
         "Full access. Manages logins, roles and permissions, and leave rules.",
-        [p[0] for p in PERMISSIONS],
+        [p[0] for p in PERMISSIONS if p[0] not in SELF_ONLY],
     ),
     (
         "manager",
         "Manager",
-        "Views data and dashboards, approves or rejects leave, sees document expiry.",
+        "Views data and dashboards, approves asset hand-overs, sees document expiry.",
         [
             "dashboard.view",
             "employees.view",
             "leaves.view",
-            "leaves.approve",
             "data.export",
             "documents.view",
             "reports.view",
@@ -132,6 +135,30 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
     ),
 ]
 
+ROLES.append(
+    (
+        "finance",
+        "Finance",
+        "Views employees, leaves and reports.",
+        [
+            "dashboard.view",
+            "employees.view",
+            "leaves.view",
+            "data.export",
+            "reports.view",
+        ],
+    )
+)
+
+ROLES.append(
+    (
+        "employee",
+        "Employee",
+        "An employee's own login: sees only their own details and assets, and can ask to hand back an asset.",
+        ["self.view"],
+    )
+)
+
 LEAVE_TYPES = [
     ("annual", "Annual leave"),
     ("emergency", "Emergency leave"),
@@ -144,7 +171,11 @@ DEMO_USERS = [
     ("manager", "Operations Manager", "manager@example.com", "manager"),
     ("hr1", "HR Officer 1", "hr1@example.com", "hr"),
     ("hr2", "HR Officer 2", "hr2@example.com", "hr"),
+    ("finance1", "Finance Officer", "finance1@example.com", "finance"),
 ]
+REAL_LOGINS = ("manager", "hr1")  # made by --logins for live use; the rest are demo/test logins only
+# which leave approval each demo login gives (set per person on the Users page)
+DEMO_LEAVE_APPROVAL = {"manager": "manager", "hr1": "hr", "finance1": "finance"}
 DEMO_PASSWORD = "demo123"  # noqa: S105 - demo logins only, never used with --demo off
 
 DEMO_FILE = Path(__file__).parent / "seed_data" / "demo.json"
@@ -239,6 +270,7 @@ def seed_demo(db: Session) -> None:
             email=email,
             password_hash=hash_password(DEMO_PASSWORD),
             role_id=roles[role].id,
+            leave_approval=DEMO_LEAVE_APPROVAL.get(username),
         )
     admin = db.scalar(select(User).where(User.username == "admin"))
     if admin is not None and db.scalar(select(Employee.id).limit(1)) is None:
@@ -248,11 +280,13 @@ def seed_demo(db: Session) -> None:
 
 
 def seed_logins(db: Session, password: str | None = None) -> dict[str, str]:
-    """Creates the manager, hr1 and hr2 logins that do not exist yet, with the given password or a random one.
-    Returns {username: new password}."""
+    """Creates the manager and hr1 logins that do not exist yet, with the given password or a random one
+    (S, 2026-12-11: one HR officer for now). Returns {username: new password}."""
     roles = {r.key: r for r in db.scalars(select(Role))}
     made: dict[str, str] = {}
     for username, full, email, role in DEMO_USERS:
+        if username not in REAL_LOGINS:
+            continue
         if db.scalar(select(User.id).where(User.username == username)) is None:
             made[username] = password or secrets.token_urlsafe(9)
             db.add(
@@ -483,6 +517,29 @@ def add_leave_salary(db: Session, data: dict[str, Any]) -> tuple[int, int, list[
     return added, skipped, sorted(set(missing))
 
 
+def seed_employee_login(db: Session, emp_no: str, password: str | None = None) -> tuple[str, str | None]:
+    """A login with the Employee role for one employee (S, 2026-12-11: one for now, to see how it looks).
+    Returns (username, password made up or None when the login was already there)."""
+    e = db.scalar(select(Employee).where(Employee.emp_no == emp_no.strip().upper()))
+    if e is None:
+        raise SystemExit(f"No employee {emp_no} in the app.")
+    have = db.scalar(select(User).where(User.employee_id == e.id))
+    if have is not None:
+        return have.username, None
+    role = db.scalar(select(Role).where(Role.key == "employee"))
+    if role is None:
+        raise SystemExit("The Employee role is missing: run alembic upgrade head first.")
+    pw = password or secrets.token_urlsafe(12)
+    username = e.emp_no.lower()
+    db.add(
+        User(
+            username=username, full_name=e.full_name, password_hash=hash_password(pw), role_id=role.id, employee_id=e.id
+        )
+    )
+    db.flush()
+    return username, pw
+
+
 UPDATE_FIELDS = {  # master JSON key -> employee column, for --update-employees
     "division": "division",
     "designation": "designation",
@@ -695,6 +752,8 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     ap.add_argument("--data", type=Path, help="JSON file with real employees, leaves and tickets")
     ap.add_argument("--visas", type=Path, help="JSON file with the visit visa and cancelled visa lists")
     ap.add_argument("--leave-salary", type=Path, help="JSON file with leave salary payments")
+    ap.add_argument("--employee-login", help="emp no: create a login with the Employee role for this employee")
+    ap.add_argument("--employee-password", help="password for --employee-login (otherwise a random one is printed)")
     ap.add_argument(
         "--add-leave-salary",
         type=Path,
@@ -751,6 +810,9 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         elif args.replace_leave_salary:
             text = args.replace_leave_salary.read_text(encoding="utf-8")
             salary = load_leave_salary(db, json.loads(text), replace=True)
+        emp_login = None
+        if args.employee_login:
+            emp_login = seed_employee_login(db, args.employee_login, args.employee_password)
         extra = None
         if args.add_leave_salary:
             extra = add_leave_salary(db, json.loads(args.add_leave_salary.read_text(encoding="utf-8")))
@@ -799,6 +861,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
             print(f"Loaded {salary[0]} leave salary payments.")  # noqa: T201
             if salary[1]:
                 print(f"Not found, skipped: {', '.join(salary[1])}")  # noqa: T201
+    if emp_login is not None:
+        if emp_login[1] is None:
+            print(f"Employee login already there: {emp_login[0]}")  # noqa: T201
+        else:
+            print(f"Employee login created. Username: {emp_login[0]}  Password: {emp_login[1]}  (shown once)")  # noqa: T201
     if extra is not None:
         print(f"Added {extra[0]} leave salary payments; {extra[1]} already recorded (skipped).")  # noqa: T201
         if extra[2]:

@@ -37,7 +37,33 @@ def me(db: Session, user: User) -> S.MeOut:
         last_login_at=user.last_login_at,
         preferences=_prefs(user),
         menu=_menu(user),
+        employee_id=user.employee_id,
+        leave_approval=user.leave_approval,
+        approves_leave=p.approves_leave,
+        approves_assets=p.is_admin or p.can("assets.approve") or _asset_approver(user),
+        subtitle=_subtitle(user),
     )
+
+
+def _asset_approver(user: User) -> bool:
+    from sqlalchemy import select
+    from sqlalchemy.orm import object_session
+
+    from app.models import AssetCategory
+
+    db = object_session(user)
+    return (
+        db is not None
+        and db.scalar(select(AssetCategory.id).where(AssetCategory.approver_role_id == user.role_id).limit(1))
+        is not None
+    )
+
+
+def _subtitle(user: User) -> str:
+    e = user.employee
+    if e is None:
+        return user.role.name
+    return " · ".join(x for x in (e.emp_no, e.designation) if x)
 
 
 def _menu(user: User) -> S.MenuState:

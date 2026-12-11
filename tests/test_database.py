@@ -16,6 +16,7 @@ from tests.conftest import company_id
 
 
 @pytest.mark.filterwarnings("ignore:Expression #1")  # alembic cannot compare the trigram index expression
+@pytest.mark.filterwarnings("ignore:Cannot correctly sort tables")  # users <-> employees (login of an employee)
 def test_migrations_match_models(db: Session) -> None:
     ctx = MigrationContext.configure(db.connection(), opts={"compare_type": True})
     assert compare_metadata(ctx, Base.metadata) == []
@@ -117,7 +118,7 @@ def test_employee_with_leaves_cannot_be_deleted(db: Session, emp) -> None:
 def test_health(client: TestClient) -> None:
     assert client.get("/api/v1/health").json()["status"] == "ok"
     r = client.get("/api/v1/health/ready").json()
-    assert r["status"] == "ready" and r["migration"] == "0027"
+    assert r["status"] == "ready" and r["migration"] == "0032"
 
 
 def test_security_headers_and_cors(client: TestClient) -> None:

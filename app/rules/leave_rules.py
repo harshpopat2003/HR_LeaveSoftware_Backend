@@ -396,3 +396,74 @@ def is_emirati(nationality: str, division: str) -> bool:
 
 def leave_salary_by_default(emp_no: str, nationality: str, division: str) -> bool:
     return emp_no.strip().upper() not in NO_LEAVE_SALARY and not is_emirati(nationality, division)
+
+
+# ---------------------------------------------------------------- accommodation tenancy (S, 2026-12-11)
+TENANCY_WARN_DAYS = 60  # an outside accommodation's tenancy contract shows "renew soon" this many days before it ends
+
+
+def tenancy_status(end: date | None, today: date) -> tuple[int | None, str]:
+    """Days left on a tenancy contract and its level: none (no end date), expired, soon or ok."""
+    if end is None:
+        return None, "none"
+    left = (end - today).days
+    return left, "expired" if left < 0 else "soon" if left <= TENANCY_WARN_DAYS else "ok"
+
+
+# Leave approval (S, 2026-12-11): three departments each approve a leave, in any order. Who approves is set per
+# login on the Users page (users.leave_approval), apart from the role, which only says what a person can see and
+# change. The System Administrator can give any of them.
+APPROVAL_STEPS: tuple[tuple[str, str], ...] = (("manager", "Manager"), ("hr", "HR"), ("finance", "Finance"))
+STEP_KEYS = tuple(k for k, _ in APPROVAL_STEPS)
+
+
+def approval_result(decisions: dict[str, str]) -> str:
+    """The leave's status from the steps decided so far: one rejection rejects, all approved approves."""
+    if "rejected" in decisions.values():
+        return "rejected"
+    if all(decisions.get(key) == "approved" for key in STEP_KEYS):
+        return "approved"
+    return "pending"
+
+
+# What each department fills in when it approves (S, 2026-12-11). HR: the dates around the leave and the company
+# ticket; Finance: liabilities and the passport. Date of departure and arrival are HR's, not Finance's.
+STEP_FIELDS: dict[str, tuple[str, ...]] = {
+    "manager": (),
+    "hr": ("last_working_date", "rejoining_date", "departure_date", "arrival_date", "ticket_provided", "ticket_note"),
+    "finance": ("liabilities_outstanding", "liabilities_note", "passport_released_on", "passport_collected_on"),
+}
+# Must be answered when the step approves. The rest may stay empty and be filled later (a reminder shows).
+STEP_REQUIRED: dict[str, tuple[str, ...]] = {"hr": ("ticket_provided",), "finance": ("liabilities_outstanding",)}
+STEP_REQUIRED_LABEL = {
+    "ticket_provided": "Say whether a company ticket is given.",
+    "liabilities_outstanding": "Say whether any liabilities are outstanding.",
+}
+
+
+def back_from_leave(end: date | None, today: date) -> bool:
+    """The employee should be back: the day after the leave's last day has come."""
+    return end is not None and today > end
+
+
+def follow_ups(
+    step: str,
+    end: date | None,
+    rejoining: date | None,
+    last_working: date | None,
+    released: date | None,
+    collected: date | None,
+    start: date,
+    today: date,
+) -> list[str]:
+    """What the department still has to fill on an approved leave. HR: date of rejoining once the person should be
+    back (and the last working date once the leave started). Finance: passport collected once they are back."""
+    out: list[str] = []
+    if step == "hr":
+        if last_working is None and today >= start:
+            out.append("Last working date")
+        if rejoining is None and back_from_leave(end, today):
+            out.append("Date of rejoining")
+    if step == "finance" and released is not None and collected is None and back_from_leave(end, today):
+        out.append("Passport collected")
+    return out

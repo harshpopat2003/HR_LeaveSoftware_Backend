@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.db import get_db
-from app.deps import PageParams, Principal, current_principal, paging, require, scope
+from app.deps import PageParams, Principal, current_principal, paging, require, require_leave_approver, scope
 from app.errors import conflict, not_found
 from app.models import LeaveAdjustment, LeaveRequest, LeaveType
 from app.services import audit, employees, facts, present
@@ -21,6 +21,11 @@ Status = Literal["pending", "approved", "rejected", "cancelled"]
 
 
 # ---------------------------------------------------------------- leave types
+def _out(p: Principal, lv: LeaveRequest) -> S.LeaveOut:
+    """The leave with the approval steps and the HR / Finance parts this login can act on."""
+    return present.leave_out(lv, svc.signable_steps(p, lv), svc.updatable_parts(p, lv))
+
+
 @router.get("/leave-types", response_model=list[S.LeaveTypeOut])
 def list_leave_types(
     include_inactive: bool = False, _: Principal = Depends(current_principal), db: Session = Depends(get_db)
@@ -76,7 +81,9 @@ def update_leave_type(
 
 
 # ---------------------------------------------------------------- leaves
-def _page(db: Session, stmt: Select[LeaveRequest], pp: PageParams, newest_first: bool = True) -> S.Page[S.LeaveOut]:
+def _page(
+    db: Session, p: Principal, stmt: Select[LeaveRequest], pp: PageParams, newest_first: bool = True
+) -> S.Page[S.LeaveOut]:
     total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
     order = (
         (LeaveRequest.start_date.desc(), LeaveRequest.id.desc())
@@ -84,7 +91,7 @@ def _page(db: Session, stmt: Select[LeaveRequest], pp: PageParams, newest_first:
         else (LeaveRequest.start_date, LeaveRequest.id)
     )
     rows = db.scalars(stmt.order_by(*order).offset(pp.offset).limit(pp.size)).unique()
-    return S.Page(items=[present.leave_out(lv) for lv in rows], total=total, page=pp.page, size=pp.size)
+    return S.Page(items=[_out(p, lv) for lv in rows], total=total, page=pp.page, size=pp.size)
 
 
 @router.get("/leaves", response_model=S.Page[S.LeaveOut])
@@ -99,7 +106,7 @@ def list_leaves(
     p: Principal = Depends(require("leaves.view")),
     db: Session = Depends(get_db),
 ) -> S.Page[S.LeaveOut]:
-    return _page(db, svc.list_stmt(scope(p, company_id), employee_id, status, leave_type, date_from, date_to), pp)
+    return _page(db, p, svc.list_stmt(scope(p, company_id), employee_id, status, leave_type, date_from, date_to), pp)
 
 
 @router.post("/leaves/preview", response_model=S.ValidationOut)
@@ -121,14 +128,14 @@ def create_leave(
     lv, warnings = svc.create(db, p, e, body)
     db.commit()
     db.refresh(lv)
-    return S.LeaveSaved(leave=present.leave_out(lv), warnings=warnings)
+    return S.LeaveSaved(leave=_out(p, lv), warnings=warnings)
 
 
 @router.get("/leaves/{leave_id}", response_model=S.LeaveOut)
 def get_leave(
     leave_id: int, p: Principal = Depends(require("leaves.view")), db: Session = Depends(get_db)
 ) -> S.LeaveOut:
-    return present.leave_out(svc.get(db, p, leave_id))
+    return _out(p, svc.get(db, p, leave_id))
 
 
 @router.patch("/leaves/{leave_id}", response_model=S.LeaveSaved)
@@ -137,7 +144,7 @@ def update_leave(
 ) -> S.LeaveSaved:
     lv, warnings = svc.update(db, p, svc.get(db, p, leave_id), body)
     db.commit()
-    return S.LeaveSaved(leave=present.leave_out(lv), warnings=warnings)
+    return S.LeaveSaved(leave=_out(p, lv), warnings=warnings)
 
 
 @router.post("/leaves/{leave_id}/cancel", response_model=S.LeaveOut)
@@ -149,33 +156,67 @@ def cancel_leave(
 ) -> S.LeaveOut:
     lv = svc.cancel(db, p, svc.get(db, p, leave_id), body.note if body else "")
     db.commit()
-    return present.leave_out(lv)
+    return _out(p, lv)
 
 
 @router.post("/leaves/{leave_id}/approve", response_model=S.LeaveOut)
 def approve_leave(
     leave_id: int,
     body: S.DecisionIn | None = None,
-    p: Principal = Depends(require("leaves.approve")),
+    p: Principal = Depends(require_leave_approver),
     db: Session = Depends(get_db),
 ) -> S.LeaveOut:
-    lv = svc.approve(db, p, svc.get(db, p, leave_id), body.note if body else "")
+    """Signs the Manager, HR or Finance approval (body.step), or every open step this login can sign."""
+    lv = svc.approve(db, p, svc.get(db, p, leave_id), body.note if body else "", body.step if body else None, body)
     db.commit()
-    return present.leave_out(lv)
+    return _out(p, lv)
 
 
 @router.post("/leaves/{leave_id}/reject", response_model=S.LeaveOut)
 def reject_leave(
-    leave_id: int, body: S.RejectIn, p: Principal = Depends(require("leaves.approve")), db: Session = Depends(get_db)
+    leave_id: int,
+    body: S.RejectIn,
+    p: Principal = Depends(require_leave_approver),
+    db: Session = Depends(get_db),
 ) -> S.LeaveOut:
-    lv = svc.reject(db, p, svc.get(db, p, leave_id), body.note)
+    lv = svc.reject(db, p, svc.get(db, p, leave_id), body.note, body.step)
     db.commit()
-    return present.leave_out(lv)
+    return _out(p, lv)
+
+
+@router.patch("/leaves/{leave_id}/parts/{step}", response_model=S.LeaveOut)
+def update_leave_part(
+    leave_id: int,
+    step: str,
+    body: S.StepPartIn,
+    p: Principal = Depends(require_leave_approver),
+    db: Session = Depends(get_db),
+) -> S.LeaveOut:
+    """HR or Finance fills in its part of an approved leave later (rejoining date, ticket, passport collected)."""
+    lv = svc.update_part(db, p, svc.get(db, p, leave_id), step, body)
+    db.commit()
+    return _out(p, lv)
+
+
+@router.get("/approvals/follow-ups", response_model=list[S.FollowUp])
+def approval_follow_ups(
+    company_id: int | None = None,
+    p: Principal = Depends(require_leave_approver),
+    db: Session = Depends(get_db),
+) -> list[S.FollowUp]:
+    """Approved leaves with details this login's department still has to fill: HR the date of rejoining once the
+    person should be back, Finance the passport collected date."""
+    return [
+        S.FollowUp(leave=_out(p, lv), step=st, missing=missing)
+        for lv, st, missing in svc.follow_ups(db, p, scope(p, company_id))
+    ]
 
 
 @router.get("/approvals", response_model=list[S.ApprovalRow])
 def approvals(
-    company_id: int | None = None, p: Principal = Depends(require("leaves.approve")), db: Session = Depends(get_db)
+    company_id: int | None = None,
+    p: Principal = Depends(require_leave_approver),
+    db: Session = Depends(get_db),
 ) -> list[S.ApprovalRow]:
     """Pending leaves, oldest start first, each with the balance it would use."""
     rows = list(
@@ -195,7 +236,7 @@ def approvals(
             ),
             None,
         )
-        out.append(S.ApprovalRow(leave=present.leave_out(lv), balance=present.balance_out(bal) if bal else None))
+        out.append(S.ApprovalRow(leave=_out(p, lv), balance=present.balance_out(bal) if bal else None))
     return out
 
 
@@ -208,7 +249,7 @@ def employee_leaves(
     db: Session = Depends(get_db),
 ) -> S.Page[S.LeaveOut]:
     e = employees.get(db, p, employee_id)
-    return _page(db, svc.list_stmt(None, e.id, status), pp)
+    return _page(db, p, svc.list_stmt(None, e.id, status), pp)
 
 
 # ---------------------------------------------------------------- adjustments

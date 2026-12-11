@@ -62,6 +62,8 @@ AREAS = {
     "asset": "Assets",
     "asset_category": "Assets",
     "asset_movement": "Assets",
+    "accommodation": "Accommodation",
+    "accommodation_room": "Accommodation",
 }
 
 
@@ -229,6 +231,8 @@ _PATHS = {
     "activity": ("Other", "the activity log"),
     "reports": ("Exports", "a report"),
     "dashboard": ("Other", "the dashboard"),
+    "accommodations": ("Accommodation", "an accommodation"),
+    "accommodation-rooms": ("Accommodation", "a room"),
 }
 
 

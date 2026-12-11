@@ -115,6 +115,7 @@ class Employee(Tracked, Base):
     email: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
     status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="active")
     leaving_date: Mapped[date | None] = mapped_column(Date)
+    last_increment_date: Mapped[date | None] = mapped_column(Date)  # S, 2026-12-11
     # From the HR master sheet. legal_name is the full name as in the passport (first + last is often shorter).
     legal_name: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
     date_of_birth: Mapped[date | None] = mapped_column(Date)
@@ -128,6 +129,15 @@ class Employee(Tracked, Base):
     insurance_issuer: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
     # false for staff paid regularly who get no leave salary (S, 2026-12-10)
     leave_salary_eligible: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # where the employee lives (S, 2026-12-11): a company accommodation (and room) or an outside one
+    accommodation_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("accommodations.id", ondelete="SET NULL", name="fk_employees_accommodation"), index=True
+    )
+    accommodation_room_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("accommodation_rooms.id", ondelete="SET NULL", name="fk_employees_accommodation_room"),
+        index=True,
+    )
     home_state: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
     religion: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")  # private: Admin and HR only
     family: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
@@ -170,6 +180,8 @@ class Employee(Tracked, Base):
     documents: Mapped[list["EmployeeDocument"]] = relationship(
         back_populates="employee", lazy="selectin", cascade="all, delete-orphan"
     )
+    accommodation: Mapped["Accommodation | None"] = relationship(lazy="joined")
+    accommodation_room: Mapped["AccommodationRoom | None"] = relationship(lazy="joined")
 
     @property
     def full_name(self) -> str:
@@ -255,7 +267,7 @@ class LeaveRequest(Tracked, Base):
     supervisor_name: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
     supervisor_designation: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
     alternate_employee_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("employees.id", ondelete="SET NULL")
+        BigInteger, ForeignKey("employees.id", ondelete="SET NULL", use_alter=True, name="fk_users_employee")
     )
     last_working_date: Mapped[date | None] = mapped_column(Date)
     rejoining_date: Mapped[date | None] = mapped_column(Date)
@@ -270,6 +282,31 @@ class LeaveRequest(Tracked, Base):
     alternate: Mapped["Employee | None"] = relationship(foreign_keys=[alternate_employee_id], lazy="joined")
     leave_type: Mapped[LeaveType] = relationship(lazy="joined")
     decider: Mapped["User | None"] = relationship(foreign_keys=[decided_by], lazy="joined")
+    approvals: Mapped[list["LeaveApproval"]] = relationship(
+        back_populates="leave", lazy="selectin", cascade="all, delete-orphan", order_by="LeaveApproval.id"
+    )
+
+
+class LeaveApproval(Base):
+    """One department's decision on a leave (S, 2026-12-11): Manager, HR and Finance each approve. The leave is
+    approved once every step has approved; one rejection rejects it."""
+
+    __tablename__ = "leave_approvals"
+    __table_args__ = (
+        UniqueConstraint("leave_id", "step", name="ux_leave_approvals_step"),
+        CheckConstraint("status IN ('approved', 'rejected')", name="ck_leave_approvals_status"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    leave_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("leave_requests.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    step: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    leave: Mapped[LeaveRequest] = relationship(back_populates="approvals")
+    decider: Mapped["User | None"] = relationship(lazy="joined")
 
 
 class LeaveAdjustment(Tracked, Base):
@@ -365,6 +402,12 @@ class RolePermission(Base):
 
 class User(Timestamps, Base):
     __tablename__ = "users"
+    __table_args__ = (
+        Index("ux_users_employee", "employee_id", unique=True),
+        CheckConstraint(
+            "leave_approval IS NULL OR leave_approval IN ('manager', 'hr', 'finance')", name="ck_users_leave_approval"
+        ),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     username: Mapped[str] = mapped_column(CITEXT, unique=True, nullable=False)
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
@@ -377,7 +420,13 @@ class User(Timestamps, Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # the user's own settings: {"theme": "light"|"dark", "companyId": int|None, "division": str|None}
     preferences: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    # the employee this login belongs to (Employee role: sees only this employee's details and assets)
+    employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="SET NULL"))
+    # which leave approval this person gives (S, 2026-12-11): manager | hr | finance, or none. Set on the Users page,
+    # apart from the role, which only says what the person can see and change.
+    leave_approval: Mapped[str | None] = mapped_column(String(20))
     role: Mapped[Role] = relationship(lazy="joined")
+    employee: Mapped["Employee | None"] = relationship(lazy="joined", foreign_keys=[employee_id])
     companies: Mapped[list[Company]] = relationship(
         secondary="user_company_access", lazy="selectin", order_by="Company.id"
     )
@@ -565,6 +614,11 @@ class AssetCategory(Tracked, Base):
     stock_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # the role whose people approve hand-backs and transfers of this category (S, 2026-12-11: a role, not a
+    # person). Empty = anyone whose role has assets.approve.
+    approver_role_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("roles.id", ondelete="SET NULL", name="fk_asset_categories_approver_role")
+    )
 
 
 class Asset(Tracked, Base):
@@ -619,3 +673,50 @@ class AssetMovement(Tracked, Base):
     decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decision_note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+
+
+# ---------------------------------------------------------------- accommodation (S, 2026-12-11)
+ACCOMMODATION_KINDS = ("company", "outside")
+
+
+class Accommodation(Tracked, Base):
+    """Where employees live. "company": a company accommodation (a place with rooms of usually 4 to 6 beds).
+    "outside": an outside flat or villa with its address, contact number and tenancy contract (end date to renew)."""
+
+    __tablename__ = "accommodations"
+    __table_args__ = (CheckConstraint(_in("kind", ACCOMMODATION_KINDS), name="ck_accommodations_kind"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)  # e.g. "Sajja labour camp", "Al Nahda flat"
+    building: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    flat_no: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
+    street: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    area: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    city: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")  # emirate / city
+    map_link: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
+    contact_no: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    contract_no: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    tenancy_start: Mapped[date | None] = mapped_column(Date)
+    tenancy_end: Mapped[date | None] = mapped_column(Date)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    rooms: Mapped[list["AccommodationRoom"]] = relationship(
+        back_populates="accommodation",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        order_by="AccommodationRoom.room_no",
+    )
+
+
+class AccommodationRoom(Tracked, Base):
+    __tablename__ = "accommodation_rooms"
+    __table_args__ = (
+        UniqueConstraint("accommodation_id", "room_no", name="uq_accommodation_rooms_no"),
+        CheckConstraint("beds IS NULL OR beds > 0", name="ck_accommodation_rooms_beds"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    accommodation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("accommodations.id", ondelete="CASCADE"), nullable=False
+    )
+    room_no: Mapped[str] = mapped_column(String(30), nullable=False)
+    beds: Mapped[int | None] = mapped_column(Integer)  # S will give the beds per room later
+    accommodation: Mapped[Accommodation] = relationship(back_populates="rooms")

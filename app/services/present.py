@@ -7,6 +7,7 @@ from app import schemas as S
 from app.clock import today
 from app.models import AirTicket, Company, DocumentRenewal, Employee, EmployeeDocument, LeaveRequest, User
 from app.rules import leave_rules as R
+from app.services import accommodation
 from app.services.rules import RulesCache
 
 if TYPE_CHECKING:
@@ -69,6 +70,7 @@ def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = Tr
         email=e.email,
         status=e.status,
         leaving_date=e.leaving_date,
+        last_increment_date=e.last_increment_date,
         legal_name=e.legal_name,
         date_of_birth=e.date_of_birth,
         visa_sponsor=e.visa_sponsor,
@@ -79,6 +81,7 @@ def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = Tr
         insurance_number=e.insurance_number,
         insurance_issuer=e.insurance_issuer,
         leave_salary_eligible=e.leave_salary_eligible,
+        accommodation=accommodation.brief(e, today),
         home_state=e.home_state,
         religion=e.religion if private else "",
         family=e.family,
@@ -132,7 +135,7 @@ FORM_FIELDS = (
 )
 
 
-def leave_out(lv: LeaveRequest) -> S.LeaveOut:
+def leave_out(lv: LeaveRequest, my_steps: list[str] | None = None, my_parts: list[str] | None = None) -> S.LeaveOut:
     e = lv.employee
     return S.LeaveOut(
         id=lv.id,
@@ -151,12 +154,37 @@ def leave_out(lv: LeaveRequest) -> S.LeaveOut:
         decided_by=lv.decider.full_name if lv.decider else None,
         decided_at=lv.decided_at,
         decision_note=lv.decision_note,
+        approvals=approval_steps(lv),
+        my_steps=my_steps or [],
+        my_parts=my_parts or [],
         ticket_provided=lv.ticket_provided,
         ticket_note=lv.ticket_note,
         **{k: getattr(lv, k) for k in FORM_FIELDS},
         alternate_employee=f"{lv.alternate.emp_no} {lv.alternate.full_name}" if lv.alternate else "",
         created_at=lv.created_at,
     )
+
+
+def approval_steps(lv: LeaveRequest) -> list[S.LeaveStepOut]:
+    """Manager, HR and Finance with what each decided. A leave approved or rejected before the three steps came
+    in has none."""
+    done = {a.step: a for a in lv.approvals}
+    if not done and lv.status != "pending":
+        return []
+    out = []
+    for key, label in R.APPROVAL_STEPS:
+        a = done.get(key)
+        out.append(
+            S.LeaveStepOut(
+                step=key,
+                label=label,
+                status=a.status if a else "waiting",
+                decided_by=a.decider.full_name if a and a.decider else None,
+                decided_at=a.decided_at if a else None,
+                note=a.note if a else "",
+            )
+        )
+    return out
 
 
 def leave_brief(lv: R.LeaveFacts | LeaveRequest, days: int | None = None) -> S.LeaveBrief:
@@ -245,7 +273,24 @@ def renewal_out(r: DocumentRenewal, users: dict[int, str]) -> S.RenewalOut:
 
 
 def user_out(u: User) -> S.UserOut:
+    from sqlalchemy import select
+    from sqlalchemy.orm import object_session
+
     from app.clock import now_utc
+    from app.models import AssetCategory
+
+    db = object_session(u)
+    cats = (
+        list(
+            db.scalars(
+                select(AssetCategory.name)
+                .where(AssetCategory.approver_role_id == u.role_id)
+                .order_by(AssetCategory.name)
+            )
+        )
+        if db is not None
+        else []
+    )
 
     return S.UserOut(
         id=u.id,
@@ -259,4 +304,9 @@ def user_out(u: User) -> S.UserOut:
         companies=[company_ref(c) for c in u.companies],
         all_companies=not u.companies,
         created_at=u.created_at,
+        employee=S.PersonRef(id=u.employee.id, emp_no=u.employee.emp_no, name=u.employee.full_name)
+        if u.employee
+        else None,
+        leave_approval=u.leave_approval,
+        asset_categories=cats,
     )

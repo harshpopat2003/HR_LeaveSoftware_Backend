@@ -16,7 +16,7 @@ def _role_id(db: Session, key: str) -> int:
 
 def test_users_crud(client: TestClient, as_admin: dict[str, str], db: Session) -> None:
     users = client.get("/api/v1/users", headers=as_admin).json()
-    assert [u["username"] for u in users] == ["admin", "manager", "hr1", "hr2"]
+    assert [u["username"] for u in users] == ["admin", "manager", "hr1", "hr2", "finance1"]
     assert all("password" not in str(u).lower() for u in users)
     body = {
         "username": "hr3",
@@ -119,10 +119,11 @@ def test_deactivating_a_user_ends_their_sessions(client: TestClient, as_admin: d
 
 def test_roles(client: TestClient, as_admin: dict[str, str], db: Session) -> None:
     roles = {r["key"]: r for r in client.get("/api/v1/roles", headers=as_admin).json()}
-    assert set(roles) == {"administrator", "manager", "hr"}
-    assert len(roles["administrator"]["permissions"]) == 18 and roles["hr"]["userCount"] == 2
+    assert set(roles) == {"administrator", "manager", "hr", "finance", "employee"}
+    assert roles["employee"]["permissions"] == ["self.view"]
+    assert len(roles["administrator"]["permissions"]) == 17 and roles["hr"]["userCount"] == 2
     assert (
-        "leaves.approve" in roles["manager"]["permissions"] and "employees.edit" not in roles["manager"]["permissions"]
+        "assets.approve" in roles["manager"]["permissions"] and "employees.edit" not in roles["manager"]["permissions"]
     )
     perms = client.get("/api/v1/permissions", headers=as_admin).json()
     assert len(perms) == 18
@@ -227,3 +228,20 @@ def test_audit_trail(client: TestClient, as_admin: dict[str, str], as_hr: dict[s
     assert row["action"] == "update" and row["actor"] == "hr1" and row["after"] == {"designation": "Chief Accountant"}
     assert row["before"] == {"designation": "Accountant"} and row["ip"] == "testclient"
     assert row["area"] == "Employees" and row["label"] == f"SPE156 {e.full_name}"
+
+
+def test_remove_login(client: TestClient, as_admin: dict[str, str], db: Session) -> None:
+    """S: one HR officer for now, so the second login can be removed."""
+    hr2 = db.scalar(select(User.id).where(User.username == "hr2"))
+    me = db.scalar(select(User.id).where(User.username == "admin"))
+    assert client.delete(f"/api/v1/users/{me}", headers=as_admin).status_code == 409
+    r = client.delete(f"/api/v1/users/{hr2}", headers=as_admin)
+    assert r.status_code == 200 and r.json() == {"removed": True, "switchedOff": False}
+    assert "hr2" not in [u["username"] for u in client.get("/api/v1/users", headers=as_admin).json()]
+    # a login with entries in the activity log (it signed in) is switched off instead: the log never changes
+    assert client.post("/api/v1/auth/login", json={"username": "manager", "password": "demo123"}).status_code == 200
+    mgr = db.scalar(select(User.id).where(User.username == "manager"))
+    r = client.delete(f"/api/v1/users/{mgr}", headers=as_admin)
+    assert r.status_code == 200 and r.json() == {"removed": False, "switchedOff": True}
+    row = next(u for u in client.get("/api/v1/users", headers=as_admin).json() if u["username"] == "manager")
+    assert row["isActive"] is False and row["leaveApproval"] is None

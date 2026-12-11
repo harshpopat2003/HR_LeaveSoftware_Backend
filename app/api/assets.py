@@ -18,9 +18,9 @@ from sqlalchemy.orm import Session
 from app import clock
 from app import schemas as S
 from app.db import get_db
-from app.deps import Principal, require
-from app.errors import conflict, invalid, not_found
-from app.models import Asset, AssetCategory, AssetMovement, Employee
+from app.deps import Principal, current_principal, require
+from app.errors import conflict, forbidden, invalid, not_found
+from app.models import Asset, AssetCategory, AssetMovement, Employee, Role
 from app.services import audit, employees
 
 router = APIRouter(tags=["assets"])
@@ -121,11 +121,24 @@ def _pending(db: Session, asset_id: int) -> AssetMovement | None:
     return db.scalar(select(AssetMovement).where(AssetMovement.asset_id == asset_id, AssetMovement.status == "pending"))
 
 
-def _move_out(db: Session, moves: list[AssetMovement]) -> list[S.AssetMoveOut]:
+def can_decide(p: Principal | None, c: AssetCategory | None) -> bool:
+    """Who approves a hand-back or transfer (S, 2026-12-11): the person set on the asset's category; when none is
+    set, anyone whose role has assets.approve. The System Administrator always can."""
+    if p is None:
+        return False
+    if p.is_admin:
+        return True
+    if c is not None and c.approver_role_id is not None:
+        return c.approver_role_id == p.user.role_id
+    return p.can("assets.approve")
+
+
+def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = None) -> list[S.AssetMoveOut]:
     people = _people(db, {m.from_employee_id for m in moves} | {m.to_employee_id for m in moves})
     users = employees.user_names(db, {m.created_by for m in moves} | {m.decided_by for m in moves})
     assets = {a.id: a for a in db.scalars(select(Asset).where(Asset.id.in_({m.asset_id for m in moves if m.asset_id})))}
-    cats = {c.id: c.name for c in db.scalars(select(AssetCategory))}
+    cat_rows = {c.id: c for c in db.scalars(select(AssetCategory))}
+    cats = {k: c.name for k, c in cat_rows.items()}
     out = []
     for m in moves:
         a = assets.get(m.asset_id) if m.asset_id else None
@@ -149,19 +162,20 @@ def _move_out(db: Session, moves: list[AssetMovement]) -> list[S.AssetMoveOut]:
                 decided_by=users.get(m.decided_by) if m.decided_by else None,
                 decided_at=m.decided_at,
                 decision_note=m.decision_note,
+                can_decide=m.status == "pending" and can_decide(p, cat_rows.get(m.category_id)),
             )
         )
     return out
 
 
-def _asset_out(db: Session, assets: list[Asset]) -> list[S.AssetOut]:
+def _asset_out(db: Session, assets: list[Asset], p: Principal | None = None) -> list[S.AssetOut]:
     people = _people(db, {a.employee_id for a in assets})
     cats = {c.id: c.name for c in db.scalars(select(AssetCategory))}
     ids = [a.id for a in assets]
     pend = list(
         db.scalars(select(AssetMovement).where(AssetMovement.asset_id.in_(ids), AssetMovement.status == "pending"))
     )
-    pend_out = {m.asset_id: o for m, o in zip(pend, _move_out(db, pend), strict=True)}
+    pend_out = {m.asset_id: o for m, o in zip(pend, _move_out(db, pend, p), strict=True)}
     return [
         S.AssetOut(
             id=a.id,
@@ -193,7 +207,32 @@ def _label(a: Asset) -> str:
     return f"{a.code} {a.name}".strip()
 
 
+def _approver(db: Session, role_id: int | None) -> int | None:
+    if role_id is None:
+        return None
+    r = db.get(Role, role_id)
+    if r is None or r.key == "employee":
+        raise invalid("Choose a role (not the Employee role).", {"field": "approverRoleId"})
+    return r.id
+
+
+def _category_out(db: Session, c: AssetCategory) -> S.AssetCategoryOut:
+    o = S.AssetCategoryOut.model_validate(c)
+    r = db.get(Role, c.approver_role_id) if c.approver_role_id else None
+    o.approver_role = r.name if r else None
+    return o
+
+
 # ---------------------------------------------------------------- categories
+@router.get("/asset-categories/approver-options", response_model=list[S.ApproverOption])
+def approver_options(
+    _: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
+) -> list[S.ApproverOption]:
+    """Roles that can be set to approve a category's hand-overs (all but the Employee role)."""
+    rows = db.scalars(select(Role).where(Role.key != "employee").order_by(Role.name))
+    return [S.ApproverOption(id=r.id, name=r.name) for r in rows]
+
+
 @router.get("/asset-categories", response_model=list[S.AssetCategoryOut])
 def list_categories(
     p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)
@@ -206,7 +245,7 @@ def list_categories(
     }
     out = []
     for c in db.scalars(select(AssetCategory).order_by(AssetCategory.sort_order, AssetCategory.id)):
-        o = S.AssetCategoryOut.model_validate(c)
+        o = _category_out(db, c)
         o.free = counts.get((c.id, "free"), 0)
         o.assigned = counts.get((c.id, "assigned"), 0)
         o.total = o.free + o.assigned
@@ -228,13 +267,14 @@ def create_category(
         name=body.name, code=code, kind=body.kind, fields=_fields(body.fields), is_active=body.is_active,
         sort_order=order, created_by=p.id, updated_by=p.id,
     )  # fmt: skip
+    c.approver_role_id = _approver(db, body.approver_role_id)
     db.add(c)
     db.flush()
     audit.record(
         db, p.id, "create", "asset_category", c.id, None, after=audit.snap(c), label=f"Asset category {c.name}"
     )
     db.commit()
-    return S.AssetCategoryOut.model_validate(c)
+    return _category_out(db, c)
 
 
 @router.patch("/asset-categories/{cat_id}", response_model=S.AssetCategoryOut)
@@ -263,13 +303,15 @@ def update_category(
         c.fields = _fields(body.fields)  # details of removed fields stay on the assets but are no longer shown
     if body.is_active is not None:
         c.is_active = body.is_active
+    if "approver_role_id" in body.model_fields_set:
+        c.approver_role_id = _approver(db, body.approver_role_id)
     c.updated_by = p.id
     db.flush()
     audit.record(
         db, p.id, "update", "asset_category", c.id, None, before, audit.snap(c), label=f"Asset category {c.name}"
     )
     db.commit()
-    return S.AssetCategoryOut.model_validate(c)
+    return _category_out(db, c)
 
 
 @router.post("/asset-categories/{cat_id}/stock", response_model=S.AssetCategoryOut)
@@ -290,7 +332,7 @@ def change_stock(
         db, p.id, "update", "asset_category", c.id, None, label=f"{c.name}: stock {body.change:+d}, now {c.stock_count}"
     )
     db.commit()
-    return S.AssetCategoryOut.model_validate(c)
+    return _category_out(db, c)
 
 
 @router.post("/asset-categories/{cat_id}/give", response_model=S.AssetOut, status_code=201)
@@ -315,7 +357,7 @@ def give_from_stock(
     _move(db, p, asset_id=a.id, category_id=c.id, kind="assigned", to_employee_id=e.id, on_date=on, note=body.note)
     audit.record(db, p.id, "create", "asset", a.id, e.company_id, label=f"{c.name} given to {e.emp_no} {e.full_name}")
     db.commit()
-    return _asset_out(db, [a])[0]
+    return _asset_out(db, [a], p)[0]
 
 
 # ---------------------------------------------------------------- assets
@@ -337,7 +379,7 @@ def list_assets(
         q = q.where(Asset.status.in_(("free", "assigned")))
     elif status:
         q = q.where(Asset.status == status)
-    return _asset_out(db, list(db.scalars(q.order_by(Asset.category_id, Asset.code))))
+    return _asset_out(db, list(db.scalars(q.order_by(Asset.category_id, Asset.code))), p)
 
 
 @router.get("/assets/next-code")
@@ -351,7 +393,7 @@ def next_code(
 def get_asset(
     asset_id: int, p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)
 ) -> S.AssetOut:
-    return _asset_out(db, [_asset(db, asset_id)])[0]
+    return _asset_out(db, [_asset(db, asset_id)], p)[0]
 
 
 @router.post("/assets", response_model=S.AssetOut, status_code=201)
@@ -378,7 +420,7 @@ def create_asset(
     db.flush()
     audit.record(db, p.id, "create", "asset", a.id, company_id, after=audit.snap(a), label=f"Asset {_label(a)} added")
     db.commit()
-    return _asset_out(db, [a])[0]
+    return _asset_out(db, [a], p)[0]
 
 
 @router.patch("/assets/{asset_id}", response_model=S.AssetOut)
@@ -408,7 +450,7 @@ def update_asset(
     db.flush()
     audit.record(db, p.id, "update", "asset", a.id, None, before, audit.snap(a), label=f"Asset {_label(a)} edited")
     db.commit()
-    return _asset_out(db, [a])[0]
+    return _asset_out(db, [a], p)[0]
 
 
 @router.post("/assets/{asset_id}/give", response_model=S.AssetOut)
@@ -436,7 +478,7 @@ def give_asset(
         db, p.id, "update", "asset", a.id, e.company_id, label=f"Asset {_label(a)} given to {e.emp_no} {e.full_name}"
     )
     db.commit()
-    return _asset_out(db, [a])[0]
+    return _asset_out(db, [a], p)[0]
 
 
 @router.post("/assets/{asset_id}/requests", response_model=S.AssetMoveOut, status_code=201)
@@ -466,7 +508,7 @@ def request_move(
     what = "return" if body.kind == "returned" else "transfer"
     audit.record(db, p.id, "create", "asset_movement", m.id, None, label=f"Asset {_label(a)}: {what} asked for")
     db.commit()
-    return _move_out(db, [m])[0]
+    return _move_out(db, [m], p)[0]
 
 
 @router.post("/assets/{asset_id}/retire", response_model=S.AssetOut)
@@ -481,7 +523,7 @@ def retire_asset(
     _move(db, p, asset_id=a.id, category_id=a.category_id, kind="retired", on_date=clock.today(), note=body.note)
     audit.record(db, p.id, "update", "asset", a.id, None, label=f"Asset {_label(a)} retired")
     db.commit()
-    return _asset_out(db, [a])[0]
+    return _asset_out(db, [a], p)[0]
 
 
 @router.get("/assets/{asset_id}/history", response_model=list[S.AssetMoveOut])
@@ -492,22 +534,43 @@ def asset_history(
     moves = list(
         db.scalars(select(AssetMovement).where(AssetMovement.asset_id == asset_id).order_by(AssetMovement.id.desc()))
     )
-    return _move_out(db, moves)
+    return _move_out(db, moves, p)
 
 
 # ---------------------------------------------------------------- hand-over requests
 @router.get("/asset-requests", response_model=list[S.AssetMoveOut])
 def list_requests(
     status: str = Query("pending", pattern="^(pending|approved|rejected)$"),
-    p: Principal = Depends(require("assets.view")),
+    p: Principal = Depends(current_principal),
     db: Session = Depends(get_db),
 ) -> list[S.AssetMoveOut]:
+    """Hand-over requests. Someone who only approves a category (and cannot view assets) sees that category's."""
+    mine = None
+    if not (p.can("assets.view") or p.is_admin):
+        mine = list(db.scalars(select(AssetCategory.id).where(AssetCategory.approver_role_id == p.user.role_id)))
+        if not mine:
+            raise forbidden()
     moves = list(
         db.scalars(
-            select(AssetMovement).where(AssetMovement.status == status).order_by(AssetMovement.id.desc()).limit(500)
+            select(AssetMovement)
+            .where(
+                AssetMovement.status == status,
+                AssetMovement.category_id.in_(mine) if mine is not None else AssetMovement.id.is_not(None),
+            )
+            .order_by(AssetMovement.id.desc())
+            .limit(500)
         )
     )
-    return _move_out(db, moves)
+    return _move_out(db, moves, p)
+
+
+def _check_approver(db: Session, p: Principal, m: AssetMovement) -> None:
+    c = db.get(AssetCategory, m.category_id)
+    if not can_decide(p, c):
+        role = db.get(Role, c.approver_role_id) if c is not None and c.approver_role_id else None
+        if role is not None and c is not None:
+            raise forbidden(f"Only the {role.name} role approves {c.name} hand-overs.")
+        raise forbidden()
 
 
 def _decide(db: Session, p: Principal, move_id: int) -> tuple[AssetMovement, Asset]:
@@ -521,9 +584,10 @@ def _decide(db: Session, p: Principal, move_id: int) -> tuple[AssetMovement, Ass
 
 @router.post("/asset-requests/{move_id}/approve", response_model=S.AssetMoveOut)
 def approve_request(
-    move_id: int, body: S.AssetNoteIn, p: Principal = Depends(require("assets.approve")), db: Session = Depends(get_db)
+    move_id: int, body: S.AssetNoteIn, p: Principal = Depends(current_principal), db: Session = Depends(get_db)
 ) -> S.AssetMoveOut:
     m, a = _decide(db, p, move_id)
+    _check_approver(db, p, m)
     if a.employee_id != m.from_employee_id:
         raise conflict("The asset has changed hands since this was asked for. Reject it and ask again.")
     if m.kind == "returned":
@@ -541,19 +605,20 @@ def approve_request(
     what = "return" if m.kind == "returned" else "transfer"
     audit.record(db, p.id, "approve", "asset_movement", m.id, None, label=f"Asset {_label(a)}: {what} approved")
     db.commit()
-    return _move_out(db, [m])[0]
+    return _move_out(db, [m], p)[0]
 
 
 @router.post("/asset-requests/{move_id}/reject", response_model=S.AssetMoveOut)
 def reject_request(
-    move_id: int, body: S.AssetNoteIn, p: Principal = Depends(require("assets.approve")), db: Session = Depends(get_db)
+    move_id: int, body: S.AssetNoteIn, p: Principal = Depends(current_principal), db: Session = Depends(get_db)
 ) -> S.AssetMoveOut:
     m, a = _decide(db, p, move_id)
+    _check_approver(db, p, m)
     m.status, m.decided_by, m.decided_at, m.decision_note = "rejected", p.id, clock.now_utc(), body.note
     what = "return" if m.kind == "returned" else "transfer"
     audit.record(db, p.id, "reject", "asset_movement", m.id, None, label=f"Asset {_label(a)}: {what} rejected")
     db.commit()
-    return _move_out(db, [m])[0]
+    return _move_out(db, [m], p)[0]
 
 
 @router.post("/asset-requests/{move_id}/cancel", response_model=S.AssetMoveOut)
@@ -565,4 +630,4 @@ def cancel_request(
     m.status, m.decided_by, m.decided_at, m.decision_note = "rejected", p.id, clock.now_utc(), "Withdrawn"
     audit.record(db, p.id, "update", "asset_movement", m.id, None, label=f"Asset {_label(a)}: request withdrawn")
     db.commit()
-    return _move_out(db, [m])[0]
+    return _move_out(db, [m], p)[0]

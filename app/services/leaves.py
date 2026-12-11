@@ -11,8 +11,8 @@ from sqlalchemy.orm import Session
 from app import schemas as S
 from app.clock import now_utc, today
 from app.deps import Principal, ensure_company
-from app.errors import conflict, invalid, not_found
-from app.models import AirTicket, Employee, LeaveAdjustment, LeaveRequest, LeaveType
+from app.errors import conflict, forbidden, invalid, not_found
+from app.models import AirTicket, Employee, LeaveAdjustment, LeaveApproval, LeaveRequest, LeaveType
 from app.rules import leave_rules as R
 from app.services import audit, facts
 from app.services.present import FORM_FIELDS
@@ -196,6 +196,8 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
     v = validate(db, lv.employee, lt.code, start, end, exclude_id=lv.id)
     if not v.ok:
         raise invalid(" ".join(v.errors), {"errors": v.errors})
+    if lv.status == "pending" and (lt.id, start, end) != (lv.leave_type_id, lv.start_date, lv.end_date):
+        lv.approvals.clear()  # new type or dates: everyone approves again
     lv.leave_type_id, lv.start_date, lv.end_date, lv.days = lt.id, start, end, v.days
     if "reason" in changes:
         lv.reason = changes["reason"] or ""
@@ -242,14 +244,158 @@ def _decide(
     return lv
 
 
-def approve(db: Session, p: Principal, lv: LeaveRequest, note: str) -> LeaveRequest:
-    return _decide(db, p, lv, "approved", note, ("pending",))
+def signable_steps(p: Principal, lv: LeaveRequest) -> list[str]:
+    """The approval steps this person can sign now (S, 2026-12-11): only the one set for them on the Users page,
+    and only one step per leave. The System Administrator can sign any open step."""
+    if lv.status != "pending":
+        return []
+    done = {a.step for a in lv.approvals}
+    if p.is_admin:
+        return [k for k in R.STEP_KEYS if k not in done]
+    if any(a.decided_by == p.id for a in lv.approvals):
+        return []  # the same person cannot approve for two departments
+    st = p.leave_step
+    return [st] if st and st not in done else []
 
 
-def reject(db: Session, p: Principal, lv: LeaveRequest, note: str) -> LeaveRequest:
+def updatable_parts(p: Principal, lv: LeaveRequest) -> list[str]:
+    """HR / Finance parts of an approved leave this person can still fill in (dates, ticket, passport). Like the
+    approval: only their own department's part; the System Administrator fills any."""
+    if lv.status != "approved":
+        return []
+    if p.is_admin:
+        return ["hr", "finance"]
+    return [p.leave_step] if p.leave_step in ("hr", "finance") else []
+
+
+def _steps(p: Principal, lv: LeaveRequest, step: str | None) -> list[str]:
+    """The approval steps this login signs now: the one asked for, or every step it can sign."""
+    if lv.status != "pending":
+        raise conflict(f"This leave is already {lv.status}.")
+    labels = dict(R.APPROVAL_STEPS)
+    if step is not None and step not in labels:
+        raise invalid(f"Unknown approval step '{step}'.", {"field": "step"})
+    can_sign = signable_steps(p, lv)
+    if step is not None:
+        if step in {a.step for a in lv.approvals}:
+            raise conflict(f"The {labels[step]} approval is already given.")
+        if step not in can_sign:
+            raise forbidden(f"Only the person set to approve as {labels[step]} can give this approval.")
+        return [step]
+    if not can_sign:
+        raise conflict("There is no approval for you to give on this leave.")
+    return can_sign
+
+
+def _fill_parts(
+    db: Session, p: Principal, lv: LeaveRequest, steps: list[str], body: S.StepPartIn, *, require: bool
+) -> None:
+    """Saves the HR / Finance fields of the given steps. When approving, the required answers must be given."""
+    given = body.model_dump(exclude_unset=True)
+    changes: dict[str, Any] = {}
+    for st in steps:
+        for k in R.STEP_FIELDS.get(st, ()):
+            if k in given:
+                changes[k] = given[k]
+        if require:
+            for k in R.STEP_REQUIRED.get(st, ()):
+                if changes.get(k, getattr(lv, k)) is None:
+                    raise invalid(R.STEP_REQUIRED_LABEL[k], {"field": k})
+    if not changes:
+        return
+    _check_form(db, lv.employee, {k: changes.get(k, getattr(lv, k)) for k in FORM_FIELDS})
+    lw, rj = changes.get("last_working_date", lv.last_working_date), changes.get("rejoining_date", lv.rejoining_date)
+    if lw and rj and rj <= lw:
+        raise invalid("The date of rejoining is on or before the last working date.", {"field": "rejoiningDate"})
+    before = audit.snap(lv)
+    _apply_form(lv, changes)
+    if "ticket_provided" in changes:
+        lv.ticket_provided = changes["ticket_provided"]
+    if "ticket_note" in changes:
+        lv.ticket_note = changes["ticket_note"] or ""
+    lv.updated_by = p.id
+    db.flush()
+    sync_ticket(db, p, lv)
+    audit.record(
+        db, p.id, "update", "leave_request", lv.id, lv.employee.company_id, before=before, after=audit.snap(lv)
+    )
+
+
+def _sign(db: Session, p: Principal, lv: LeaveRequest, steps: list[str], status: str, note: str) -> LeaveRequest:
+    at = now_utc()
+    for st in steps:
+        lv.approvals.append(LeaveApproval(step=st, status=status, note=note, decided_by=p.id, decided_at=at))
+    db.flush()
+    for st in steps:
+        audit.record(
+            db,
+            p.id,
+            "approve" if status == "approved" else "reject",
+            "leave_approval",
+            lv.id,
+            lv.employee.company_id,
+            after={"step": st, "status": status, "note": note},
+        )
+    result = R.approval_result({a.step: a.status for a in lv.approvals})
+    if result != "pending":
+        return _decide(db, p, lv, result, note, ("pending",))
+    db.refresh(lv)
+    return lv
+
+
+def approve(
+    db: Session, p: Principal, lv: LeaveRequest, note: str, step: str | None = None, body: S.StepPartIn | None = None
+) -> LeaveRequest:
+    """Signs this login's approval step(s) with what HR / Finance fill in. The leave turns approved once Manager,
+    HR and Finance all approved."""
+    steps = _steps(p, lv, step)
+    _fill_parts(db, p, lv, steps, body or S.StepPartIn(), require=True)
+    return _sign(db, p, lv, steps, "approved", note)
+
+
+def reject(db: Session, p: Principal, lv: LeaveRequest, note: str, step: str | None = None) -> LeaveRequest:
     if not note.strip():
         raise invalid("Give a reason for rejecting.", {"field": "note"})
-    return _decide(db, p, lv, "rejected", note, ("pending",))
+    return _sign(db, p, lv, _steps(p, lv, step), "rejected", note)
+
+
+def update_part(db: Session, p: Principal, lv: LeaveRequest, step: str, body: S.StepPartIn) -> LeaveRequest:
+    """HR or Finance fills in its part later: date of rejoining when the person is back, passport collected..."""
+    if step not in ("hr", "finance"):
+        raise invalid(f"Unknown part '{step}'.", {"field": "step"})
+    if step not in updatable_parts(p, lv):
+        if lv.status != "approved":
+            raise conflict("This part can be filled after the leave is approved.")
+        raise forbidden()
+    _fill_parts(db, p, lv, [step], body, require=True)
+    db.refresh(lv)
+    return lv
+
+
+def follow_ups(db: Session, p: Principal, companies: list[int] | None) -> list[tuple[LeaveRequest, str, list[str]]]:
+    """Approved leaves (three-step ones) with details this login's department still has to fill."""
+    rows = db.scalars(
+        list_stmt(companies, status="approved")
+        .where(LeaveRequest.approvals.any())
+        .order_by(LeaveRequest.start_date, LeaveRequest.id)
+    ).unique()
+    out = []
+    t = today()
+    for lv in rows:
+        for st in updatable_parts(p, lv):
+            missing = R.follow_ups(
+                st,
+                lv.end_date,
+                lv.rejoining_date,
+                lv.last_working_date,
+                lv.passport_released_on,
+                lv.passport_collected_on,
+                lv.start_date,
+                t,
+            )
+            if missing:
+                out.append((lv, st, missing))
+    return out
 
 
 def cancel(db: Session, p: Principal, lv: LeaveRequest, note: str) -> LeaveRequest:

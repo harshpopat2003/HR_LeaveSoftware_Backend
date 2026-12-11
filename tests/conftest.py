@@ -93,6 +93,27 @@ def as_admin(db: Session) -> dict[str, str]:
     return _headers(db, "admin")
 
 
+# the answers HR and Finance must give when they approve
+STEP_ANSWERS: dict[str, dict[str, object]] = {
+    "manager": {},
+    "hr": {"ticketProvided": False},
+    "finance": {"liabilitiesOutstanding": False},
+}
+
+
+def approve_all(client, db: Session, leave_id: int, note: str = ""):  # type: ignore[no-untyped-def]
+    """Manager, HR and Finance each approve the leave; returns the last answer (the leave is then approved)."""
+    r = None
+    for user, step in (("manager", "manager"), ("hr1", "hr"), ("finance1", "finance")):
+        r = client.post(
+            f"/api/v1/leaves/{leave_id}/approve",
+            json={"note": note, "step": step, **STEP_ANSWERS[step]},
+            headers=_headers(db, user),
+        )
+        assert r.status_code == 200, r.text
+    return r
+
+
 @pytest.fixture
 def as_hr(db: Session) -> dict[str, str]:
     return _headers(db, "hr1")

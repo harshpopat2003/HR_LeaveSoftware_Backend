@@ -10,13 +10,14 @@ from app.security import create_access_token, hash_password
 from tests.conftest import company_id
 
 # (method, path, body) that each need one permission. {e} is an employee id, {l} a pending leave id.
+# "leave approver" = a login set to give a leave approval (Users page), not a role permission.
 CASES: list[tuple[str, str, str, object]] = [
     ("employees.edit", "POST", "/api/v1/employees", {}),
     ("employees.edit", "PATCH", "/api/v1/employees/{e}", {"designation": "x"}),
     ("leaves.edit", "POST", "/api/v1/leaves", {}),
     ("leaves.edit", "POST", "/api/v1/leaves/{l}/cancel", None),
-    ("leaves.approve", "POST", "/api/v1/leaves/{l}/approve", None),
-    ("leaves.approve", "GET", "/api/v1/approvals", None),
+    ("leave approver", "POST", "/api/v1/leaves/{l}/approve", None),
+    ("leave approver", "GET", "/api/v1/approvals", None),
     (
         "documents.edit",
         "PUT",
@@ -32,13 +33,21 @@ CASES: list[tuple[str, str, str, object]] = [
 
 ROLE_PERMS = {
     "admin": {"*"},
-    "manager": {"dashboard.view", "employees.view", "leaves.view", "leaves.approve", "data.export", "documents.view"},
+    "manager": {
+        "dashboard.view",
+        "employees.view",
+        "leaves.view",
+        "leave approver",
+        "data.export",
+        "documents.view",
+    },
     "hr1": {
         "dashboard.view",
         "employees.view",
         "employees.edit",
         "leaves.view",
         "leaves.edit",
+        "leave approver",
         "data.export",
         "documents.view",
         "documents.edit",

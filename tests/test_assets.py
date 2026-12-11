@@ -185,3 +185,36 @@ def test_asset_with_a_holder_who_is_not_an_employee(client: TestClient, db: Sess
     assert (r.json()["status"], r.json()["holderName"]) == ("free", "")
     r = client.patch(f"{API}/assets/{a['id']}", headers=as_hr, json={"holderName": "Pool"})
     assert (r.json()["status"], r.json()["holderName"]) == ("assigned", "Pool")
+
+
+def test_one_approver_role_per_category(
+    client: TestClient, db: Session, as_hr, as_manager, as_admin, emp, headers_for
+) -> None:
+    """S: each category's hand-overs are approved by one role (not a person). Without one set, anyone with
+    assets.approve does."""
+    from app.models import Role
+
+    lap = _cat(client, as_hr, "Laptop")
+    fin = db.scalar(select(Role).where(Role.key == "finance"))
+    assert fin is not None
+    opts = client.get(f"{API}/asset-categories/approver-options", headers=as_hr).json()
+    assert any(o["id"] == fin.id for o in opts) and all(o["name"] != "Employee" for o in opts)
+    r = client.patch(f"{API}/asset-categories/{lap['id']}", json={"approverRoleId": fin.id}, headers=as_hr)
+    assert r.status_code == 200 and r.json()["approverRole"] == "Finance"
+    a = client.post(
+        f"{API}/assets", json={"categoryId": lap["id"], "code": "LAP-077", "name": "X"}, headers=as_hr
+    ).json()
+    client.post(f"{API}/assets/{a['id']}/give", json={"employeeId": emp("SPE156").id}, headers=as_hr)
+    req = client.post(f"{API}/assets/{a['id']}/requests", json={"kind": "returned"}, headers=as_hr).json()
+    # the manager (assets.approve) cannot approve this category any more; the Finance role can
+    listed = client.get(f"{API}/asset-requests", headers=as_manager).json()
+    assert next(x for x in listed if x["id"] == req["id"])["canDecide"] is False
+    no = client.post(f"{API}/asset-requests/{req['id']}/approve", json={}, headers=as_manager)
+    assert no.status_code == 403 and "Finance" in no.json()["error"]["message"]
+    mine = client.get(f"{API}/asset-requests", headers=headers_for("finance1")).json()
+    assert [x["id"] for x in mine] == [req["id"]] and mine[0]["canDecide"] is True
+    assert client.get("/api/v1/auth/me", headers=headers_for("finance1")).json()["approvesAssets"] is True
+    users = client.get(f"{API}/users", headers=as_admin).json()
+    assert next(u for u in users if u["username"] == "finance1")["assetCategories"] == ["Laptop"]
+    ok = client.post(f"{API}/asset-requests/{req['id']}/approve", json={}, headers=headers_for("finance1"))
+    assert ok.status_code == 200 and ok.json()["status"] == "approved"

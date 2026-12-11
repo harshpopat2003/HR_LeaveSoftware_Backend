@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__, errors
 from app.api import (
+    accommodation,
     activity,
     admin,
     assets,
@@ -19,6 +20,7 @@ from app.api import (
     leave_salary,
     leaves,
     reports,
+    self_service,
     system,
     tickets,
     visas,
@@ -110,6 +112,8 @@ def create_app() -> FastAPI:
         admin,
         activity,
         assets,
+        self_service,
+        accommodation,
     )
     for module in modules:
         app.include_router(module.router, prefix=API_PREFIX)

@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -355,3 +357,15 @@ def test_leave_salary_eligible(client: TestClient, db: Session, as_hr: dict[str,
     url = f"/api/v1/employees/{r.json()['id']}"
     assert client.patch(url, json={"leaveSalaryEligible": False}, headers=as_hr).json()["leaveSalaryEligible"] is False
     assert client.patch(url, json={"leaveSalaryEligible": None}, headers=as_hr).status_code == 422
+
+
+def test_last_increment_date(client: TestClient, as_hr: dict[str, str], emp) -> None:
+    e = emp("SPE156")
+    url = f"/api/v1/employees/{e.id}"
+    day = (e.joining_date + timedelta(days=1)).isoformat()
+    r = client.patch(url, json={"lastIncrementDate": day}, headers=as_hr)
+    assert r.status_code == 200, r.text
+    assert r.json()["lastIncrementDate"] == day
+    assert client.get(url, headers=as_hr).json()["lastIncrementDate"] == day
+    before_joining = client.patch(url, json={"lastIncrementDate": "1990-01-01"}, headers=as_hr)
+    assert before_joining.status_code == 422

@@ -1,0 +1,172 @@
+"""Accommodation (S, 2026-12-11). Company accommodation: a place with rooms (beds per room later). Outside
+accommodation: address, contact number and tenancy contract with its end date, so HR knows when to renew.
+Viewing needs employees.view; adding and changing needs employees.edit. Employees are placed from the employee
+form (accommodation and room)."""
+
+from fastapi import APIRouter, Depends, Response
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app import clock
+from app import schemas as S
+from app.db import get_db
+from app.deps import Principal, require
+from app.errors import conflict, not_found
+from app.models import Accommodation, AccommodationRoom, Employee
+from app.services import accommodation as svc
+from app.services import audit
+
+router = APIRouter(tags=["accommodation"])
+
+
+def _get(db: Session, acc_id: int) -> Accommodation:
+    a = db.get(Accommodation, acc_id)
+    if a is None:
+        raise not_found("Accommodation")
+    return a
+
+
+def _room(db: Session, room_id: int) -> AccommodationRoom:
+    r = db.get(AccommodationRoom, room_id)
+    if r is None:
+        raise not_found("Room")
+    return r
+
+
+def _residents(db: Session, ids: list[int]) -> dict[int, list[Employee]]:
+    """Active employees by accommodation (people who left are not counted)."""
+    out: dict[int, list[Employee]] = {i: [] for i in ids}
+    if not ids:
+        return out
+    rows = db.scalars(select(Employee).where(Employee.accommodation_id.in_(ids), Employee.status == "active"))
+    for e in rows:
+        if e.accommodation_id is not None:
+            out[e.accommodation_id].append(e)
+    return out
+
+
+def _one(db: Session, a: Accommodation) -> S.AccommodationOut:
+    db.refresh(a)
+    return svc.out(a, _residents(db, [a.id])[a.id], clock.today())
+
+
+def _flush(db: Session, what: str) -> None:
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise conflict(what) from exc
+
+
+@router.get("/accommodations", response_model=list[S.AccommodationOut])
+def list_accommodations(
+    p: Principal = Depends(require("employees.view")), db: Session = Depends(get_db)
+) -> list[S.AccommodationOut]:
+    rows = list(db.scalars(select(Accommodation).order_by(Accommodation.kind, Accommodation.name)))
+    people = _residents(db, [a.id for a in rows])
+    t = clock.today()
+    return [svc.out(a, people[a.id], t) for a in rows]
+
+
+@router.get("/accommodations/{acc_id}", response_model=S.AccommodationOut)
+def get_accommodation(
+    acc_id: int, p: Principal = Depends(require("employees.view")), db: Session = Depends(get_db)
+) -> S.AccommodationOut:
+    return _one(db, _get(db, acc_id))
+
+
+@router.post("/accommodations", response_model=S.AccommodationOut, status_code=201)
+def create_accommodation(
+    body: S.AccommodationIn, p: Principal = Depends(require("employees.edit")), db: Session = Depends(get_db)
+) -> S.AccommodationOut:
+    a = Accommodation(**body.model_dump(), created_by=p.id, updated_by=p.id)
+    db.add(a)
+    db.flush()
+    audit.record(db, p.id, "create", "accommodation", a.id, after=audit.snap(a), label=f"Accommodation {a.name}")
+    db.commit()
+    return _one(db, a)
+
+
+@router.patch("/accommodations/{acc_id}", response_model=S.AccommodationOut)
+def update_accommodation(
+    acc_id: int,
+    body: S.AccommodationPatch,
+    p: Principal = Depends(require("employees.edit")),
+    db: Session = Depends(get_db),
+) -> S.AccommodationOut:
+    a = _get(db, acc_id)
+    before = audit.snap(a)
+    for k, v in body.model_dump(exclude_unset=True).items():
+        if v is None and k not in ("tenancy_start", "tenancy_end"):
+            continue  # a text field sent empty-as-null keeps its value; send "" to clear it
+        setattr(a, k, v)
+    a.updated_by = p.id
+    db.flush()
+    audit.record(
+        db, p.id, "update", "accommodation", a.id, before=before, after=audit.snap(a), label=f"Accommodation {a.name}"
+    )
+    db.commit()
+    return _one(db, a)
+
+
+@router.delete("/accommodations/{acc_id}", status_code=204)
+def delete_accommodation(
+    acc_id: int, p: Principal = Depends(require("employees.edit")), db: Session = Depends(get_db)
+) -> Response:
+    a = _get(db, acc_id)
+    if db.scalar(select(Employee.id).where(Employee.accommodation_id == a.id).limit(1)):
+        raise conflict("Employees are placed here. Move them first.")
+    audit.record(db, p.id, "delete", "accommodation", a.id, before=audit.snap(a), label=f"Accommodation {a.name}")
+    db.delete(a)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/accommodations/{acc_id}/rooms", response_model=S.AccommodationOut, status_code=201)
+def add_room(
+    acc_id: int, body: S.RoomIn, p: Principal = Depends(require("employees.edit")), db: Session = Depends(get_db)
+) -> S.AccommodationOut:
+    a = _get(db, acc_id)
+    r = AccommodationRoom(
+        accommodation_id=a.id, room_no=body.room_no.strip(), beds=body.beds, created_by=p.id, updated_by=p.id
+    )
+    db.add(r)
+    _flush(db, f"Room {body.room_no} is already there.")
+    audit.record(
+        db, p.id, "create", "accommodation_room", r.id, after=audit.snap(r), label=f"{a.name}: room {r.room_no}"
+    )
+    db.commit()
+    return _one(db, a)
+
+
+@router.patch("/accommodation-rooms/{room_id}", response_model=S.AccommodationOut)
+def update_room(
+    room_id: int, body: S.RoomPatch, p: Principal = Depends(require("employees.edit")), db: Session = Depends(get_db)
+) -> S.AccommodationOut:
+    r = _room(db, room_id)
+    before = audit.snap(r)
+    changes = body.model_dump(exclude_unset=True)
+    if changes.get("room_no"):
+        r.room_no = changes["room_no"].strip()
+    if "beds" in changes:
+        r.beds = changes["beds"]
+    r.updated_by = p.id
+    _flush(db, "That room number is already there.")
+    audit.record(db, p.id, "update", "accommodation_room", r.id, before=before, after=audit.snap(r))
+    db.commit()
+    return _one(db, _get(db, r.accommodation_id))
+
+
+@router.delete("/accommodation-rooms/{room_id}", response_model=S.AccommodationOut)
+def delete_room(
+    room_id: int, p: Principal = Depends(require("employees.edit")), db: Session = Depends(get_db)
+) -> S.AccommodationOut:
+    r = _room(db, room_id)
+    if db.scalar(select(Employee.id).where(Employee.accommodation_room_id == r.id).limit(1)):
+        raise conflict("Employees are in this room. Move them first.")
+    acc_id = r.accommodation_id
+    audit.record(db, p.id, "delete", "accommodation_room", r.id, before=audit.snap(r))
+    db.delete(r)
+    db.commit()
+    return _one(db, _get(db, acc_id))

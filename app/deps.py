@@ -34,6 +34,19 @@ class Principal:
     def can(self, permission: str) -> bool:
         return permission in self.permissions
 
+    @property
+    def is_admin(self) -> bool:
+        return self.user.role.key == ADMIN_ROLE
+
+    @property
+    def leave_step(self) -> str | None:
+        """The leave approval this person gives: manager | hr | finance, or None."""
+        return self.user.leave_approval
+
+    @property
+    def approves_leave(self) -> bool:
+        return self.is_admin or self.user.leave_approval is not None
+
     def sees(self, company_id: int | None) -> bool:
         return self.company_ids is None or company_id in self.company_ids
 
@@ -72,6 +85,25 @@ def require(permission: str) -> Callable[..., Principal]:
         return p
 
     check.__name__ = f"require_{permission.replace('.', '_')}"
+    return check
+
+
+def require_leave_approver(p: Principal = Depends(current_principal)) -> Principal:
+    """Dependency: a person who gives a leave approval (Manager, HR or Finance), or the System Administrator."""
+    if not p.approves_leave:
+        raise forbidden("Only the people who approve leave can do this.")
+    return p
+
+
+def require_any(*permissions: str) -> Callable[..., Principal]:
+    """Dependency: the signed-in user must hold at least one of these permissions."""
+
+    def check(p: Principal = Depends(current_principal)) -> Principal:
+        if not any(p.can(x) for x in permissions):
+            raise forbidden()
+        return p
+
+    check.__name__ = "require_any_" + "_".join(x.replace(".", "_") for x in permissions)
     return check
 
 
