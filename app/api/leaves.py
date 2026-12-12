@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import Select, case, func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app import schemas as S
 from app.db import get_db
@@ -23,7 +23,9 @@ Status = Literal["pending", "approved", "rejected", "cancelled"]
 # ---------------------------------------------------------------- leave types
 def _out(p: Principal, lv: LeaveRequest) -> S.LeaveOut:
     """The leave with the approval steps and the HR / Finance parts this login can act on."""
-    return present.leave_out(lv, svc.signable_steps(p, lv), svc.updatable_parts(p, lv))
+    db = object_session(lv)
+    assert db is not None
+    return present.leave_out(lv, svc.signable_steps(db, p, lv), svc.updatable_parts(p, lv))
 
 
 @router.get("/leave-types", response_model=list[S.LeaveTypeOut])

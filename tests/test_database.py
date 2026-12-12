@@ -118,7 +118,7 @@ def test_employee_with_leaves_cannot_be_deleted(db: Session, emp) -> None:
 def test_health(client: TestClient) -> None:
     assert client.get("/api/v1/health").json()["status"] == "ok"
     r = client.get("/api/v1/health/ready").json()
-    assert r["status"] == "ready" and r["migration"] == "0038"
+    assert r["status"] == "ready" and r["migration"] == "0039"
 
 
 def test_security_headers_and_cors(client: TestClient) -> None:
@@ -209,6 +209,8 @@ def test_seed_real_data_and_logins(db: Session) -> None:
     assert lv.decided_at is not None
     made = seed.seed_logins(db, "demo123")
     assert made == {"manager": "demo123", "hr1": "demo123"}
+    approves = {u.username: u.leave_approval for u in db.scalars(select(User).where(User.username.in_(made)))}
+    assert approves == {"manager": "manager", "hr1": "hr"}  # so they see Approvals
     assert seed.seed_logins(db) == {}
 
 

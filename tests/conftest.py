@@ -102,9 +102,9 @@ STEP_ANSWERS: dict[str, dict[str, object]] = {
 
 
 def approve_all(client, db: Session, leave_id: int, note: str = ""):  # type: ignore[no-untyped-def]
-    """Manager, HR and Finance each approve the leave; returns the last answer (the leave is then approved)."""
+    """HR and Finance, then the Manager approve the leave; returns the last answer (the leave is then approved)."""
     r = None
-    for user, step in (("manager", "manager"), ("hr1", "hr"), ("finance1", "finance")):
+    for user, step in (("hr1", "hr"), ("finance1", "finance"), ("manager", "manager")):
         r = client.post(
             f"/api/v1/leaves/{leave_id}/approve",
             json={"note": note, "step": step, **STEP_ANSWERS[step]},

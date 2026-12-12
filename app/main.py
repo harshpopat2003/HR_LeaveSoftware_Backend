@@ -18,6 +18,7 @@ from app.api import (
     documents,
     employees,
     files,
+    heads,
     leave_salary,
     leaves,
     reports,
@@ -116,6 +117,7 @@ def create_app() -> FastAPI:
         self_service,
         accommodation,
         files,
+        heads,
     )
     for module in modules:
         app.include_router(module.router, prefix=API_PREFIX)

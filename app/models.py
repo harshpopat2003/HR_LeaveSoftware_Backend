@@ -138,6 +138,10 @@ class Employee(Tracked, Base):
         ForeignKey("accommodation_rooms.id", ondelete="SET NULL", name="fk_employees_accommodation_room"),
         index=True,
     )
+    # the head of department who approves this employee's leave first (S, 2026-12-12)
+    head_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("employees.id", ondelete="SET NULL", name="fk_employees_head"), index=True
+    )
     home_state: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
     religion: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")  # private: Admin and HR only
     family: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
@@ -182,6 +186,7 @@ class Employee(Tracked, Base):
     )
     accommodation: Mapped["Accommodation | None"] = relationship(lazy="joined")
     accommodation_room: Mapped["AccommodationRoom | None"] = relationship(lazy="joined")
+    head: Mapped["Employee | None"] = relationship(remote_side="Employee.id", foreign_keys=[head_id], lazy="select")
 
     @property
     def full_name(self) -> str:
@@ -288,13 +293,14 @@ class LeaveRequest(Tracked, Base):
 
 
 class LeaveApproval(Base):
-    """One department's decision on a leave (S, 2026-12-11): Manager, HR and Finance each approve. The leave is
-    approved once every step has approved; one rejection rejects it."""
+    """One department's decision on a leave (S, 2026-12-11): head of department, HR, Finance and Manager each
+    approve. The leave is approved once every step has approved; one rejection rejects it. 'skipped': the head of
+    department was on leave, so HR and Finance went ahead (S, 2026-12-12)."""
 
     __tablename__ = "leave_approvals"
     __table_args__ = (
         UniqueConstraint("leave_id", "step", name="ux_leave_approvals_step"),
-        CheckConstraint("status IN ('approved', 'rejected')", name="ck_leave_approvals_status"),
+        CheckConstraint("status IN ('approved', 'rejected', 'skipped')", name="ck_leave_approvals_status"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     leave_id: Mapped[int] = mapped_column(

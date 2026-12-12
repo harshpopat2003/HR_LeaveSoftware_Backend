@@ -54,10 +54,15 @@ def _active_admins(db: Session, exclude: int | None = None) -> int:
 EMPLOYEE_ROLE = "employee"
 
 
+def _own_login(role: Role) -> bool:
+    """Roles for an employee's own login (Employee, Head of department): they see their own details."""
+    return role.key == EMPLOYEE_ROLE or any(x.key == "self.view" for x in role.permissions)
+
+
 def _link_employee(db: Session, u: User, role: Role, employee_id: int | None) -> None:
-    """An Employee login must belong to one employee, and an employee has at most one login. Other roles are not
-    linked to an employee."""
-    if role.key != EMPLOYEE_ROLE:
+    """An employee's own login (Employee, Head of department) must belong to one employee, and an employee has at
+    most one login. Other roles are not linked to an employee."""
+    if not _own_login(role):
         u.employee_id = None
         return
     if employee_id is None:
@@ -71,8 +76,12 @@ def _link_employee(db: Session, u: User, role: Role, employee_id: int | None) ->
 
 
 def _check_approval(u: User, role: Role) -> None:
-    if u.leave_approval and role.key == EMPLOYEE_ROLE:
-        raise invalid("An employee's own login cannot approve leave.", {"field": "leaveApproval"})
+    if u.leave_approval and _own_login(role):
+        raise invalid(
+            "An employee's own login cannot approve leave as Manager, HR or Finance. A head of department approves "
+            "their team's leave first.",
+            {"field": "leaveApproval"},
+        )
 
 
 def _save_user(db: Session) -> None:

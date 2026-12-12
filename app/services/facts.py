@@ -41,12 +41,16 @@ def load(
                 LeaveRequest.start_date,
                 LeaveRequest.end_date,
                 LeaveRequest.status,
+                LeaveRequest.last_working_date,
+                LeaveRequest.rejoining_date,
             )
             .join(LeaveType, LeaveType.id == LeaveRequest.leave_type_id)
             .where(LeaveRequest.employee_id.in_(ids))
         )
         t = today()
-        for lid, eid, code, s, e, st in rows:
+        for lid, eid, code, s0, e0, st, lw, rj in rows:
+            # HR's dates count once the employee rejoined (S, 2026-12-12)
+            s, e = R.taken_dates(s0, e0, lw, rj)
             out[eid].leaves.append(R.LeaveFacts(code, s, e or R.open_end(s, t), st, lid, open=e is None))
     if adjustments:
         rows2 = db.execute(

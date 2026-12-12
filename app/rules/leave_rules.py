@@ -410,25 +410,66 @@ def tenancy_status(end: date | None, today: date) -> tuple[int | None, str]:
     return left, "expired" if left < 0 else "soon" if left <= TENANCY_WARN_DAYS else "ok"
 
 
-# Leave approval (S, 2026-12-11): three departments each approve a leave, in any order. Who approves is set per
-# login on the Users page (users.leave_approval), apart from the role, which only says what a person can see and
-# change. The System Administrator can give any of them.
-APPROVAL_STEPS: tuple[tuple[str, str], ...] = (("manager", "Manager"), ("hr", "HR"), ("finance", "Finance"))
+# Leave approval (S, 2026-12-11): each department approves a leave. Who approves is set per login on the Users
+# page (users.leave_approval), apart from the role, which only says what a person can see and change. The System
+# Administrator can give any of them.
+# Order (S, 2026-12-12): the employee's head of department first (when they have one), then HR and Finance (either
+# first), then the Manager at the end. While the head of department is on leave, the leave goes on to HR and
+# Finance without them (their step is marked "skipped").
+APPROVAL_STEPS: tuple[tuple[str, str], ...] = (
+    ("hod", "Head of department"),
+    ("hr", "HR"),
+    ("finance", "Finance"),
+    ("manager", "Manager"),
+)
 STEP_KEYS = tuple(k for k, _ in APPROVAL_STEPS)
+DEPARTMENT_STEPS = ("hr", "finance")
+HOD_AWAY_NOTE = "Head of department on leave"
 
 
-def approval_result(decisions: dict[str, str]) -> str:
-    """The leave's status from the steps decided so far: one rejection rejects, all approved approves."""
+def needed_steps(head: str) -> tuple[str, ...]:
+    """head: 'none' (no head of department), 'here' or 'away' (on leave today)."""
+    return STEP_KEYS if head != "none" else tuple(k for k in STEP_KEYS if k != "hod")
+
+
+def open_steps(decisions: dict[str, str], head: str) -> list[str]:
+    """The steps that can be signed now, in order: head of department, then HR and Finance, then the Manager."""
+    if "rejected" in decisions.values():
+        return []
+    if head == "here" and "hod" not in decisions:
+        return ["hod"]
+    dept = [k for k in DEPARTMENT_STEPS if k not in decisions]
+    if dept:
+        return dept
+    return [] if "manager" in decisions else ["manager"]
+
+
+def approval_result(decisions: dict[str, str], head: str = "none") -> str:
+    """The leave's status from the steps decided so far: one rejection rejects; it is approved once every needed
+    step is approved (a head of department away on leave counts as skipped)."""
     if "rejected" in decisions.values():
         return "rejected"
-    if all(decisions.get(key) == "approved" for key in STEP_KEYS):
+    if all(decisions.get(k) in ("approved", "skipped") for k in needed_steps(head)):
         return "approved"
     return "pending"
+
+
+def taken_dates(
+    start: date, end: date | None, last_working: date | None, rejoining: date | None
+) -> tuple[date, date | None]:
+    """The days the employee was really away (S, 2026-12-12: HR's dates are the source of truth). Once HR enters
+    the date of rejoining: from the day after the last working date (or the first requested day) to the day before
+    rejoining. Until then the requested dates ("From" and "To")."""
+    if rejoining is None:
+        return start, end
+    first = last_working + timedelta(days=1) if last_working else start
+    return first, rejoining - timedelta(days=1)  # before `first` (0 days) if they rejoined on that day
 
 
 # What each department fills in when it approves (S, 2026-12-11). HR: the dates around the leave and the company
 # ticket; Finance: liabilities and the passport. Date of departure and arrival are HR's, not Finance's.
 STEP_FIELDS: dict[str, tuple[str, ...]] = {
+    "hod": (),
     "manager": (),
     "hr": ("last_working_date", "rejoining_date", "departure_date", "arrival_date", "ticket_provided", "ticket_note"),
     "finance": ("liabilities_outstanding", "liabilities_note", "passport_released_on", "passport_collected_on"),

@@ -592,6 +592,34 @@ class SelfLeaveIn(CamelIn):
     rejoining_date: date | None = None
 
 
+class TeamLeaveIn(SelfLeaveIn):
+    """A leave a head of department records for someone in their team (S, 2026-12-12)."""
+
+    employee_id: int
+
+
+class TeamPerson(Camel):
+    """Just enough about a team member for their head of department: no personal or pay details."""
+
+    id: int
+    emp_no: str
+    name: str
+    designation: str
+    department: str
+    branch: str
+    company: str
+
+
+class HeadOut(Camel):
+    head: TeamPerson
+    username: str
+    team: list[TeamPerson]
+
+
+class HeadTeamIn(CamelIn):
+    employee_ids: list[int] = Field(default_factory=list, max_length=500)
+
+
 class Colleague(Camel):
     """Just enough to pick the alternate staff on the employee's own leave form."""
 
@@ -695,6 +723,9 @@ class LeaveOut(Camel):
     start_date: date
     end_date: date | None
     days: int
+    taken_from: date | None = None  # HR's dates once rejoined, else the requested dates (S, 2026-12-12)
+    taken_to: date | None = None
+    rejoined: bool = False
     status: str
     reason: str
     decided_by: str | None
@@ -723,6 +754,48 @@ class LeaveOut(Camel):
     passport_released_on: date | None
     passport_collected_on: date | None
     created_at: datetime
+
+
+class TeamLeaveOut(Camel):
+    """A team member's leave as their head of department sees it."""
+
+    id: int
+    employee: TeamPerson
+    leave_type: str
+    leave_type_name: str
+    start_date: date
+    end_date: date | None
+    days: int
+    taken_from: date | None = None
+    taken_to: date | None = None
+    rejoined: bool = False
+    status: str
+    reason: str
+    decision_note: str | None = None
+    approvals: list[LeaveStepOut] = []
+    balance: BalanceOut | None = None
+    can_decide: bool = False  # waiting for this head's approval
+    created_at: datetime
+
+
+class TeamMemberOut(Camel):
+    person: TeamPerson
+    away: TeamLeaveOut | None = None  # on leave today
+
+
+class TeamOut(Camel):
+    waiting: list[TeamLeaveOut]
+    leaves: list[TeamLeaveOut]
+    members: list[TeamMemberOut]
+
+
+class TeamLeaveForm(Camel):
+    person: TeamPerson
+    joining_date: date
+    balances: list[BalanceOut]
+    leave_types: list[LeaveTypeOut]
+    colleagues: list[Colleague]
+    can_apply: bool
 
 
 class LeaveSaved(Camel):

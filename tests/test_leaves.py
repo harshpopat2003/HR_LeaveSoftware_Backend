@@ -81,20 +81,21 @@ def test_create_edit_approve_flow(
     # balance shows it as pending
     bal = client.get(f"/api/v1/employees/{e.id}/balances", headers=as_hr).json()
     assert bal[0]["pending"] == 0  # 2027 leave does not touch the 2026 period
-    first = client.post(f"{url}/approve", json={"note": "OK", "step": "manager"}, headers=as_manager)
-    assert first.status_code == 200 and first.json()["status"] == "pending"
-    steps = {x["step"]: x for x in first.json()["approvals"]}
-    assert steps["manager"]["status"] == "approved" and steps["manager"]["decidedBy"] == "Operations Manager"
-    assert steps["hr"]["status"] == "waiting"
-    # the manager cannot sign HR's part, nor sign twice
-    assert client.post(f"{url}/approve", json={"step": "hr"}, headers=as_manager).status_code == 403
+    # S, 2026-12-12: the Manager approves at the end, after HR and Finance
+    early = client.post(f"{url}/approve", json={"note": "OK", "step": "manager"}, headers=as_manager)
+    assert early.status_code == 409 and "waiting for HR and Finance" in early.json()["error"]["message"]
     assert client.post(f"{url}/approve", json={}, headers=as_manager).status_code == 409
+    approve_all_rest(client, db, lv["id"], "OK")
+    # the manager cannot sign HR's part
+    assert client.post(f"{url}/approve", json={"step": "hr"}, headers=as_manager).status_code == 409
     assert client.post(f"{url}/approve", json={"step": "boss"}, headers=as_manager).status_code == 422
-    approved = approve_all_rest(client, db, lv["id"], "OK")
+    approved = client.post(f"{url}/approve", json={"note": "OK", "step": "manager"}, headers=as_manager)
     body = approved.json()
+    steps = {x["step"]: x for x in body["approvals"]}
+    assert steps["manager"]["status"] == "approved" and steps["manager"]["decidedBy"] == "Operations Manager"
     assert (
         body["status"] == "approved"
-        and body["decidedBy"] == "Finance Officer"
+        and body["decidedBy"] == "Operations Manager"
         and body["decidedAt"]
         and body["decisionNote"] == "OK"
     )
@@ -113,11 +114,11 @@ def test_create_edit_approve_flow(
     assert actions == ["create", "update", "update", "update", "approve", "cancel"]
 
 
-def test_reject_needs_a_note(client: TestClient, as_manager: dict[str, str], db: Session) -> None:
+def test_reject_needs_a_note(client: TestClient, as_hr: dict[str, str], db: Session) -> None:
     lv = _leave(db, "SPE160")
-    assert client.post(f"/api/v1/leaves/{lv.id}/reject", json={"note": ""}, headers=as_manager).status_code == 422
-    assert client.post(f"/api/v1/leaves/{lv.id}/reject", headers=as_manager).status_code == 422
-    r = client.post(f"/api/v1/leaves/{lv.id}/reject", json={"note": "Busy period"}, headers=as_manager)
+    assert client.post(f"/api/v1/leaves/{lv.id}/reject", json={"note": ""}, headers=as_hr).status_code == 422
+    assert client.post(f"/api/v1/leaves/{lv.id}/reject", headers=as_hr).status_code == 422
+    r = client.post(f"/api/v1/leaves/{lv.id}/reject", json={"note": "Busy period"}, headers=as_hr)
     assert r.status_code == 200 and r.json()["status"] == "rejected"
 
 
@@ -323,7 +324,7 @@ def test_race_between_two_requests_returns_409(client: TestClient, as_hr: dict[s
 
 
 def approve_all_rest(client: TestClient, db: Session, leave_id: int, note: str):  # type: ignore[no-untyped-def]
-    """HR and Finance approve after the manager did."""
+    """HR and Finance approve (the Manager comes after them)."""
     r = None
     for user, step in (("hr1", "hr"), ("finance1", "finance")):
         r = client.post(
@@ -507,7 +508,7 @@ def test_leave_form_fields(
 def test_three_step_approval(
     client: TestClient, as_hr: dict[str, str], as_admin: dict[str, str], emp, db: Session, headers_for
 ) -> None:
-    """Manager, HR and Finance each approve (S, 2026-12-11). One rejection rejects; new dates start again."""
+    """HR, Finance and then the Manager approve (S, 2026-12-11/12). One rejection rejects; new dates start again."""
     e = emp("SPE156")
     body = {"employeeId": e.id, "leaveType": "annual", "startDate": "2027-03-01", "endDate": "2027-03-05"}
     lv = client.post("/api/v1/leaves", json=body, headers=as_hr).json()["leave"]
@@ -516,7 +517,8 @@ def test_three_step_approval(
     # HR signs its part from the leave form (no step given = every open step of the login)
     assert client.post(f"{url}/approve", json={}, headers=as_hr).status_code == 422  # ticket answer missing
     r = client.post(f"{url}/approve", json={"ticketProvided": False}, headers=as_hr).json()
-    assert r["status"] == "pending" and [x["status"] for x in r["approvals"]] == ["waiting", "approved", "waiting"]
+    assert r["status"] == "pending" and [x["status"] for x in r["approvals"]] == ["approved", "waiting", "waiting"]
+    assert [x["step"] for x in r["approvals"]] == ["hr", "finance", "manager"]
     # changing the dates of a pending leave clears the approvals
     r = client.patch(url, json={"endDate": "2027-03-06"}, headers=as_hr).json()["leave"]
     assert [x["status"] for x in r["approvals"]] == ["waiting", "waiting", "waiting"]
@@ -529,7 +531,7 @@ def test_three_step_approval(
     assert r.status_code == 200
     out = r.json()
     assert out["status"] == "rejected" and out["decisionNote"] == "Payroll closed"
-    assert out["approvals"][2]["status"] == "rejected" and out["approvals"][2]["note"] == "Payroll closed"
+    assert out["approvals"][1]["status"] == "rejected" and out["approvals"][1]["note"] == "Payroll closed"
     assert client.post(f"{url}/approve", json={"ticketProvided": False}, headers=as_hr).status_code == 409
     # the administrator holds all three: one click signs them all
     lv2 = client.post(
@@ -571,13 +573,13 @@ def test_each_login_signs_only_its_own_step(
     assert r.status_code == 200 and r.json()["leaveApproval"] == "finance" and r.json()["role"]["key"] == "hr"
     assert client.get(url, headers=headers_for("hr2")).json()["mySteps"] == ["finance"]
     assert client.get(url, headers=headers_for("finance1")).json()["mySteps"] == ["finance"]
-    assert client.get(url, headers=as_admin).json()["mySteps"] == ["manager", "hr", "finance"]
+    assert client.get(url, headers=as_admin).json()["mySteps"] == ["hr", "finance"]  # the Manager comes last
     assert client.get("/api/v1/auth/me", headers=headers_for("hr2")).json()["approvesLeave"] is True
     # hr2 cannot sign the HR step, only Finance
     bad = client.post(f"{url}/approve", json={"step": "hr", "ticketProvided": False}, headers=headers_for("hr2"))
     assert bad.status_code == 403
     ok = client.post(f"{url}/approve", json={"liabilitiesOutstanding": False}, headers=headers_for("hr2"))
-    assert ok.status_code == 200 and [x["status"] for x in ok.json()["approvals"]] == ["waiting", "waiting", "approved"]
+    assert ok.status_code == 200 and [x["status"] for x in ok.json()["approvals"]] == ["waiting", "approved", "waiting"]
     # an employee's own login cannot be set to approve
     spe = client.get("/api/v1/users", headers=as_admin).json()
     emp_login = next((u for u in spe if u["role"]["key"] == "employee"), None)
@@ -599,7 +601,6 @@ def test_hr_and_finance_fill_their_parts(
     ).json()["leave"]
     url = f"/api/v1/leaves/{lv['id']}"
     fin = headers_for("finance1")
-    assert client.post(url + "/approve", json={"step": "manager"}, headers=headers_for("manager")).status_code == 200
     r = client.post(
         url + "/approve",
         json={
@@ -620,7 +621,10 @@ def test_hr_and_finance_fill_their_parts(
         json={"step": "finance", "liabilitiesOutstanding": False, "passportReleasedOn": "2026-10-31"},
         headers=fin,
     ).json()
-    assert r["status"] == "approved" and r["myParts"] == ["finance"]
+    assert r["status"] == "pending"
+    r = client.post(url + "/approve", json={"step": "manager"}, headers=headers_for("manager")).json()
+    assert r["status"] == "approved"
+    assert client.get(url, headers=fin).json()["myParts"] == ["finance"]
     # reminders: the leave ended, so HR fills the date of rejoining and Finance the passport collected date
     hr_due = client.get("/api/v1/approvals/follow-ups", headers=as_hr).json()
     assert any(x["leave"]["id"] == lv["id"] and x["missing"] == ["Date of rejoining"] for x in hr_due)

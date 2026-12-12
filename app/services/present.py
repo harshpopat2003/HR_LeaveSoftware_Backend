@@ -149,6 +149,7 @@ def leave_out(lv: LeaveRequest, my_steps: list[str] | None = None, my_parts: lis
         start_date=lv.start_date,
         end_date=lv.end_date,
         days=_days(lv),
+        **_taken(lv),
         status=lv.status,
         reason=lv.reason,
         decided_by=lv.decider.full_name if lv.decider else None,
@@ -166,14 +167,22 @@ def leave_out(lv: LeaveRequest, my_steps: list[str] | None = None, my_parts: lis
 
 
 def approval_steps(lv: LeaveRequest) -> list[S.LeaveStepOut]:
-    """Manager, HR and Finance with what each decided. A leave approved or rejected before the three steps came
-    in has none."""
+    """Head of department (when the employee has one), HR, Finance and Manager, in that order, with what each
+    decided. A leave approved or rejected before the steps came in has none."""
+    from sqlalchemy.orm import object_session
+
+    from app.services import heads
+
     done = {a.step: a for a in lv.approvals}
     if not done and lv.status != "pending":
         return []
+    db = object_session(lv)
+    head = heads.head_state(db, lv.employee) if db is not None and lv.status == "pending" else "none"
     out = []
     for key, label in R.APPROVAL_STEPS:
         a = done.get(key)
+        if key == "hod" and a is None and head == "none":
+            continue
         out.append(
             S.LeaveStepOut(
                 step=key,
@@ -181,7 +190,7 @@ def approval_steps(lv: LeaveRequest) -> list[S.LeaveStepOut]:
                 status=a.status if a else "waiting",
                 decided_by=a.decider.full_name if a and a.decider else None,
                 decided_at=a.decided_at if a else None,
-                note=a.note if a else "",
+                note=a.note if a else (R.HOD_AWAY_NOTE if key == "hod" and head == "away" else ""),
             )
         )
     return out
@@ -205,6 +214,13 @@ def leave_brief(lv: R.LeaveFacts | LeaveRequest, days: int | None = None) -> S.L
         days=days or 0,
         status=lv.status,
     )
+
+
+def _taken(lv: LeaveRequest) -> dict[str, object]:
+    """When the employee was really away (S, 2026-12-12): HR's dates once they rejoined, else the requested dates.
+    Team cover uses these: until the person is back, the requested "To"."""
+    start, end = R.taken_dates(lv.start_date, lv.end_date, lv.last_working_date, lv.rejoining_date)
+    return {"taken_from": start, "taken_to": end, "rejoined": lv.rejoining_date is not None}
 
 
 def _days(lv: LeaveRequest) -> int:

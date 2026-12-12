@@ -91,8 +91,11 @@ PERMISSIONS = [
     ("files.upload", "Upload, replace and remove documents", "Documents"),
     ("files.private", "Open private documents", "Documents"),
     ("self.view", "See own details and assets, ask to hand back own assets", "My account"),
+    ("team.leaves", "Approve first and record leave for the employees they head", "My account"),
+    ("team.assign", "Assign employees to a head of department", "Leave"),
 ]
-SELF_ONLY = {"self.view"}  # only for the Employee role: an admin's login is not an employee's
+# only for employees' own logins (Employee, Head of department): an admin's login is not an employee's
+SELF_ONLY = {"self.view", "team.leaves"}
 
 ROLES: list[tuple[str, str, str, list[str]]] = [
     (
@@ -117,6 +120,7 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "assets.history",
             "assets.documents",
             "files.view",
+            "team.assign",
         ],
     ),
     (
@@ -141,6 +145,7 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "files.view",
             "files.upload",
             "files.private",
+            "team.assign",
         ],
     ),
 ]
@@ -156,6 +161,7 @@ ROLES.append(
             "leaves.view",
             "data.export",
             "reports.view",
+            "team.assign",
         ],
     )
 )
@@ -166,6 +172,15 @@ ROLES.append(
         "Employee",
         "An employee's own login: sees only their own details and assets, and can ask to hand back an asset.",
         ["self.view"],
+    )
+)
+
+ROLES.append(
+    (
+        "head_of_department",
+        "Head of department",
+        "An employee's own login that also approves first, and records, leave for the employees they head.",
+        ["self.view", "team.leaves"],
     )
 )
 
@@ -183,7 +198,7 @@ DEMO_USERS = [
     ("hr2", "HR Officer 2", "hr2@example.com", "hr"),
     ("finance1", "Finance Officer", "finance1@example.com", "finance"),
 ]
-REAL_LOGINS = ("manager", "hr1")  # made by --logins for live use; the rest are demo/test logins only
+REAL_LOGINS = ("manager", "hr1", "finance1")  # made by --logins for live use; the rest are demo/test logins only
 # which leave approval each demo login gives (set per person on the Users page)
 DEMO_LEAVE_APPROVAL = {"manager": "manager", "hr1": "hr", "finance1": "finance"}
 DEMO_PASSWORD = "demo123"  # noqa: S105 - demo logins only, never used with --demo off
@@ -306,6 +321,7 @@ def seed_logins(db: Session, password: str | None = None) -> dict[str, str]:
                     email=email,
                     password_hash=hash_password(made[username]),
                     role_id=roles[role].id,
+                    leave_approval=DEMO_LEAVE_APPROVAL.get(username),  # so Approvals shows for them
                 )
             )
     db.flush()
