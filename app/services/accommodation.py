@@ -3,6 +3,8 @@ server, with rules.leave_rules.tenancy_status."""
 
 from datetime import date
 
+from sqlalchemy.orm import object_session
+
 from app import schemas as S
 from app.models import Accommodation, AccommodationRoom, Employee
 from app.rules import leave_rules as R
@@ -21,10 +23,16 @@ def brief(e: Employee, today: date) -> S.AccommodationBrief | None:
         return None
     room: AccommodationRoom | None = e.accommodation_room
     left, level = R.tenancy_status(a.tenancy_end, today)
+    contract = None
+    db = object_session(e)
+    if a.kind == "outside" and db is not None:
+        from app.services import tenancy_files
+
+        contract = tenancy_files.by_place(db, [a.id])[a.id][0]
     return S.AccommodationBrief(
         id=a.id, kind=a.kind, name=a.name, room_id=room.id if room else None, room_no=room.room_no if room else "",
         address=address(a), map_link=a.map_link, contact_no=a.contact_no, tenancy_end=a.tenancy_end,
-        tenancy_days_left=left, tenancy_level=level,
+        tenancy_days_left=left, tenancy_level=level, contract=contract,
     )  # fmt: skip
 
 

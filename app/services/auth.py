@@ -12,7 +12,7 @@ from app.deps import principal_for, visible_companies
 from app.errors import AppError
 from app.models import Company, RefreshToken, User
 from app.security import create_access_token, hash_password, hash_token, new_refresh_token, verify_password
-from app.services import audit
+from app.services import audit, avatars
 
 # Verified against when the username does not exist, so a wrong username takes as long as a wrong password.
 _DUMMY_HASH = hash_password("not-a-real-password")
@@ -42,6 +42,7 @@ def me(db: Session, user: User) -> S.MeOut:
         approves_leave=p.approves_leave,
         approves_assets=p.is_admin or p.can("assets.approve") or _asset_approver(user),
         subtitle=_subtitle(user),
+        avatar_url=avatars.url(user),
     )
 
 
@@ -49,12 +50,14 @@ def _asset_approver(user: User) -> bool:
     from sqlalchemy import select
     from sqlalchemy.orm import object_session
 
-    from app.models import AssetCategory
+    from app.models import AssetCategoryApprover
 
     db = object_session(user)
     return (
         db is not None
-        and db.scalar(select(AssetCategory.id).where(AssetCategory.approver_role_id == user.role_id).limit(1))
+        and db.scalar(
+            select(AssetCategoryApprover.category_id).where(AssetCategoryApprover.role_id == user.role_id).limit(1)
+        )
         is not None
     )
 

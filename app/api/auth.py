@@ -5,7 +5,7 @@ from app import schemas as S
 from app.config import get_settings
 from app.db import get_db
 from app.deps import Principal, current_principal
-from app.services import auth
+from app.services import auth, avatars
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -62,6 +62,31 @@ def save_preferences(
 def save_menu(body: S.MenuState, p: Principal = Depends(current_principal), db: Session = Depends(get_db)) -> S.MeOut:
     """The signed-in user's pinned pages and folded headings in the sidebar."""
     return auth.save_menu(db, p.user, body)
+
+
+@router.post("/me/avatar", response_model=S.AvatarStartOut)
+def start_avatar(
+    body: S.AvatarStartIn, p: Principal = Depends(current_principal), db: Session = Depends(get_db)
+) -> S.AvatarStartOut:
+    """Profile picture, step 1: a 5-minute link to upload it to."""
+    key, t = avatars.start(db, p.user, body.content_type, body.size)
+    return S.AvatarStartOut(key=key, upload=S.UploadTargetOut(url=t.url, method=t.method, headers=t.headers))
+
+
+@router.post("/me/avatar/finish", response_model=S.MeOut)
+def finish_avatar(
+    body: S.AvatarFinishIn, p: Principal = Depends(current_principal), db: Session = Depends(get_db)
+) -> S.MeOut:
+    avatars.finish(db, p.user, body.key)
+    db.commit()
+    return auth.me(db, p.user)
+
+
+@router.delete("/me/avatar", response_model=S.MeOut)
+def remove_avatar(p: Principal = Depends(current_principal), db: Session = Depends(get_db)) -> S.MeOut:
+    avatars.remove(db, p.user)
+    db.commit()
+    return auth.me(db, p.user)
 
 
 @router.post("/change-password", status_code=204)

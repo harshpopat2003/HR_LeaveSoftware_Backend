@@ -3,15 +3,23 @@ asset back; a manager approves it as usual. HR, manager and admin are unchanged.
 
 from datetime import timedelta
 
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app import clock
-from app.models import Role, User
+from app.models import AssetCategory, Role, User
 from app.seed import seed_employee_login
 
 API = "/api/v1"
+
+
+@pytest.fixture(autouse=True)
+def no_photos(db: Session) -> None:
+    """These tests are about the hand-over flow; photos are tested in test_asset_photos.py."""
+    db.execute(update(AssetCategory).values(photo_slots=[]))
+    db.flush()
 
 
 def _role_id(db: Session, key: str) -> int:

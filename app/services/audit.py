@@ -64,6 +64,9 @@ AREAS = {
     "asset_movement": "Assets",
     "accommodation": "Accommodation",
     "accommodation_room": "Accommodation",
+    "stored_file": "Documents",
+    "file_type": "Documents",
+    "app_setting": "Documents",
 }
 
 
@@ -208,6 +211,9 @@ _QUIET = (
     "/leaves/preview",
     "/reminders/today/seen",
     "/activity/export",
+    "/files",  # starting an upload: the finished upload logs itself
+    "/me/avatar",  # starting a profile picture upload
+    "/finish",  # a finished upload logs itself (documents) or is logged with its hand-over (photos)
 )
 _WRITES = {"POST", "PUT", "PATCH", "DELETE"}
 # first part of the address -> (part of the app, what it is about), for the catch-all rows
@@ -233,6 +239,9 @@ _PATHS = {
     "dashboard": ("Other", "the dashboard"),
     "accommodations": ("Accommodation", "an accommodation"),
     "accommodation-rooms": ("Accommodation", "a room"),
+    "files": ("Documents", "an uploaded document"),
+    "file-types": ("Documents", "a document type"),
+    "file-naming": ("Documents", "the file naming"),
 }
 
 
@@ -241,7 +250,7 @@ def after_request(db: Session, method: str, path: str, status: int, user_id: int
     - a refused attempt (403) is logged as "denied";
     - a change that went through but wrote no log row of its own gets a plain row with the address used.
     Returns True when it wrote a row (the caller commits)."""
-    if any(path.endswith(x) for x in _QUIET):
+    if any(path.endswith(x) for x in _QUIET) or "/files/blob/" in path:
         return False
     if status == 403 and (method in _WRITES or "/activity" in path):
         action = "denied"

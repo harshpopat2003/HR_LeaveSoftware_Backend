@@ -1,8 +1,18 @@
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.models import AssetCategory
+
 API = "/api/v1"
+
+
+@pytest.fixture(autouse=True)
+def no_photos(db: Session) -> None:
+    """These tests are about the hand-over flow; photos are tested in test_asset_photos.py."""
+    db.execute(update(AssetCategory).values(photo_slots=[]))
+    db.flush()
 
 
 def _cat(client: TestClient, h: dict[str, str], name: str) -> dict:
@@ -199,18 +209,29 @@ def test_one_approver_role_per_category(
     assert fin is not None
     opts = client.get(f"{API}/asset-categories/approver-options", headers=as_hr).json()
     assert any(o["id"] == fin.id for o in opts) and all(o["name"] != "Employee" for o in opts)
-    r = client.patch(f"{API}/asset-categories/{lap['id']}", json={"approverRoleId": fin.id}, headers=as_hr)
-    assert r.status_code == 200 and r.json()["approverRole"] == "Finance"
+    hr_role = db.scalar(select(Role).where(Role.key == "hr"))
+    assert hr_role is not None
+    # only the System Administrator sets who approves; several roles are allowed
+    refused = client.patch(f"{API}/asset-categories/{lap['id']}", json={"approverRoleIds": [fin.id]}, headers=as_hr)
+    assert refused.status_code == 403
+    r = client.patch(
+        f"{API}/asset-categories/{lap['id']}", json={"approverRoleIds": [fin.id, hr_role.id]}, headers=as_admin
+    )
+    assert r.status_code == 200 and r.json()["approverRoleNames"] == ["Finance", "HR"]
+    # HR may still edit the category's other details
+    assert (
+        client.patch(f"{API}/asset-categories/{lap['id']}", json={"name": "Laptop"}, headers=as_hr).status_code == 200
+    )
     a = client.post(
         f"{API}/assets", json={"categoryId": lap["id"], "code": "LAP-077", "name": "X"}, headers=as_hr
     ).json()
     client.post(f"{API}/assets/{a['id']}/give", json={"employeeId": emp("SPE156").id}, headers=as_hr)
     req = client.post(f"{API}/assets/{a['id']}/requests", json={"kind": "returned"}, headers=as_hr).json()
-    # the manager (assets.approve) cannot approve this category any more; the Finance role can
+    # the manager (assets.approve) cannot approve this category any more; Finance and HR can
     listed = client.get(f"{API}/asset-requests", headers=as_manager).json()
     assert next(x for x in listed if x["id"] == req["id"])["canDecide"] is False
     no = client.post(f"{API}/asset-requests/{req['id']}/approve", json={}, headers=as_manager)
-    assert no.status_code == 403 and "Finance" in no.json()["error"]["message"]
+    assert no.status_code == 403 and "Finance, HR" in no.json()["error"]["message"]
     mine = client.get(f"{API}/asset-requests", headers=headers_for("finance1")).json()
     assert [x["id"] for x in mine] == [req["id"]] and mine[0]["canDecide"] is True
     assert client.get("/api/v1/auth/me", headers=headers_for("finance1")).json()["approvesAssets"] is True
@@ -218,3 +239,4 @@ def test_one_approver_role_per_category(
     assert next(u for u in users if u["username"] == "finance1")["assetCategories"] == ["Laptop"]
     ok = client.post(f"{API}/asset-requests/{req['id']}/approve", json={}, headers=headers_for("finance1"))
     assert ok.status_code == 200 and ok.json()["status"] == "approved"
+    assert next(u for u in users if u["username"] == "hr1")["assetCategories"] == ["Laptop"]

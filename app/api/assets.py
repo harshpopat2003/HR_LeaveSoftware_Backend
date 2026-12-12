@@ -20,8 +20,9 @@ from app import schemas as S
 from app.db import get_db
 from app.deps import Principal, current_principal, require
 from app.errors import conflict, forbidden, invalid, not_found
-from app.models import Asset, AssetCategory, AssetMovement, Employee, Role
-from app.services import audit, employees
+from app.models import Asset, AssetCategory, AssetCategoryApprover, AssetMovement, Employee, Role
+from app.rules import file_rules as F
+from app.services import asset_files, audit, employees
 
 router = APIRouter(tags=["assets"])
 
@@ -60,6 +61,22 @@ def _fields(fields: list[S.AssetField]) -> list[dict[str, Any]]:
                 "alert": f.alert and f.type == "date",
             }
         )
+    return out
+
+
+def _slots(slots: list[S.AssetSlot], what: str) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for x in slots:
+        key = x.key or _key(x.label)
+        if key in F.RESERVED_SLOTS:
+            raise invalid(f'"{x.label}" is kept for the optional photos. Use another name.', {"field": what})
+        if key in {o["key"] for o in out}:
+            raise invalid(f'Two {what} are called "{x.label}". Give each its own name.', {"field": what})
+        item = {"key": key, "label": x.label.strip()}
+        for k in ("expiry_field", "number_field", "start_field"):
+            if getattr(x, k):
+                item[k] = getattr(x, k)
+        out.append(item)
     return out
 
 
@@ -128,8 +145,8 @@ def can_decide(p: Principal | None, c: AssetCategory | None) -> bool:
         return False
     if p.is_admin:
         return True
-    if c is not None and c.approver_role_id is not None:
-        return c.approver_role_id == p.user.role_id
+    if c is not None and c.approver_roles:
+        return p.user.role_id in {x.id for x in c.approver_roles}
     return p.can("assets.approve")
 
 
@@ -139,6 +156,7 @@ def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = Non
     assets = {a.id: a for a in db.scalars(select(Asset).where(Asset.id.in_({m.asset_id for m in moves if m.asset_id})))}
     cat_rows = {c.id: c for c in db.scalars(select(AssetCategory))}
     cats = {k: c.name for k, c in cat_rows.items()}
+    photos = asset_files.photos_by_move(db, {m.id for m in moves})
     out = []
     for m in moves:
         a = assets.get(m.asset_id) if m.asset_id else None
@@ -162,7 +180,9 @@ def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = Non
                 decided_by=users.get(m.decided_by) if m.decided_by else None,
                 decided_at=m.decided_at,
                 decision_note=m.decision_note,
+                condition=m.condition,
                 can_decide=m.status == "pending" and can_decide(p, cat_rows.get(m.category_id)),
+                photos=photos.get(m.id, []),
             )
         )
     return out
@@ -207,23 +227,30 @@ def _label(a: Asset) -> str:
     return f"{a.code} {a.name}".strip()
 
 
-def _approver(db: Session, role_id: int | None) -> int | None:
-    if role_id is None:
-        return None
-    r = db.get(Role, role_id)
-    if r is None or r.key == "employee":
-        raise invalid("Choose a role (not the Employee role).", {"field": "approverRoleId"})
-    return r.id
+def _approver_roles(db: Session, p: Principal, role_ids: list[int]) -> list[Role]:
+    """Only the System Administrator sets who approves a category (S, 2026-12-11)."""
+    if not p.is_admin:
+        raise forbidden("Only the System Administrator can set who approves a category.")
+    roles = list(db.scalars(select(Role).where(Role.id.in_(set(role_ids)))))
+    if len(roles) != len(set(role_ids)) or any(x.key == "employee" for x in roles):
+        raise invalid("Choose roles (not the Employee role).", {"field": "approverRoleIds"})
+    return roles
 
 
 def _category_out(db: Session, c: AssetCategory) -> S.AssetCategoryOut:
     o = S.AssetCategoryOut.model_validate(c)
-    r = db.get(Role, c.approver_role_id) if c.approver_role_id else None
-    o.approver_role = r.name if r else None
+    o.approver_role_ids = [x.id for x in c.approver_roles]
+    o.approver_role_names = [x.name for x in c.approver_roles]
     return o
 
 
 # ---------------------------------------------------------------- categories
+@router.get("/asset-hand-over-options", response_model=S.HandBackOptions)
+def hand_over_options(_: Principal = Depends(require("assets.view"))) -> S.HandBackOptions:
+    """Conditions to pick at a hand-over and the damage photo rule (S, 2026-12-12)."""
+    return asset_files.hand_over_options()
+
+
 @router.get("/asset-categories/approver-options", response_model=list[S.ApproverOption])
 def approver_options(
     _: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
@@ -265,9 +292,13 @@ def create_category(
     order = (db.scalar(select(func.max(AssetCategory.sort_order))) or 0) + 1
     c = AssetCategory(
         name=body.name, code=code, kind=body.kind, fields=_fields(body.fields), is_active=body.is_active,
-        sort_order=order, created_by=p.id, updated_by=p.id,
+        sort_order=order, created_by=p.id, updated_by=p.id, doc_slots=_slots(body.doc_slots, "documents"),
+        photo_slots=_slots(body.photo_slots, "photos") if body.photo_slots is not None
+        else ([] if body.kind == "stock" else list(F.DEFAULT_PHOTO_SLOTS)),
+        extra_photos=body.extra_photos,
     )  # fmt: skip
-    c.approver_role_id = _approver(db, body.approver_role_id)
+    if body.approver_role_ids:
+        c.approver_roles = _approver_roles(db, p, body.approver_role_ids)
     db.add(c)
     db.flush()
     audit.record(
@@ -303,8 +334,14 @@ def update_category(
         c.fields = _fields(body.fields)  # details of removed fields stay on the assets but are no longer shown
     if body.is_active is not None:
         c.is_active = body.is_active
-    if "approver_role_id" in body.model_fields_set:
-        c.approver_role_id = _approver(db, body.approver_role_id)
+    if body.photo_slots is not None:
+        c.photo_slots = _slots(body.photo_slots, "photos")
+    if body.doc_slots is not None:
+        c.doc_slots = _slots(body.doc_slots, "documents")
+    if body.extra_photos is not None:
+        c.extra_photos = body.extra_photos
+    if body.approver_role_ids is not None and sorted(body.approver_role_ids) != sorted(x.id for x in c.approver_roles):
+        c.approver_roles = _approver_roles(db, p, body.approver_role_ids)
     c.updated_by = p.id
     db.flush()
     audit.record(
@@ -414,6 +451,11 @@ def create_asset(
     _move(db, p, asset_id=a.id, category_id=c.id, kind="added", on_date=on)
     company_id = None
     if body.employee_id:
+        if c.photo_slots:
+            raise invalid(
+                f"A {c.name.lower()} is given with photos: add it first, then give it from its page.",
+                {"field": "employeeId"},
+            )
         e = employees.get(db, p, body.employee_id)
         a.status, a.employee_id, a.assigned_on, company_id = "assigned", e.id, on, e.company_id
         _move(db, p, asset_id=a.id, category_id=c.id, kind="assigned", to_employee_id=e.id, on_date=on)
@@ -436,6 +478,12 @@ def update_asset(
     if body.name is not None:
         a.name = body.name
     if body.details is not None:
+        for d in c.doc_slots:  # S, 2026-12-12: a renewed date comes with the new scan, through Renew
+            k = d.get("expiry_field")
+            if k and a.details.get(k) and str(body.details.get(k, a.details[k]) or "") != str(a.details[k]):
+                raise invalid(
+                    f"Renew the {d['label']} under Documents to change this date, with the new scan.", {"field": k}
+                )
         kept = {k: v for k, v in a.details.items() if k not in {f["key"] for f in c.fields}}  # fields removed since
         a.details = {**kept, **_clean_details(c, body.details)}
     if body.notes is not None:
@@ -462,9 +510,12 @@ def give_asset(
     if a.status != "free":
         raise conflict("Only a free asset can be given out. Ask for a transfer instead.")
     e = employees.get(db, p, body.employee_id)
+    cat = db.get(AssetCategory, a.category_id)
+    condition = asset_files.check_condition(body.condition, bool(cat and cat.photo_slots))
+    photos = asset_files.take_photos(db, p, a, body.photo_ids, "assigned", condition)
     on = body.on_date or clock.today()
     a.status, a.employee_id, a.assigned_on, a.updated_by = "assigned", e.id, on, p.id
-    _move(
+    gm = _move(
         db,
         p,
         asset_id=a.id,
@@ -474,6 +525,8 @@ def give_asset(
         on_date=on,
         note=body.note,
     )
+    gm.condition = condition
+    asset_files.attach(photos, gm.id)
     audit.record(
         db, p.id, "update", "asset", a.id, e.company_id, label=f"Asset {_label(a)} given to {e.emp_no} {e.full_name}"
     )
@@ -501,10 +554,15 @@ def request_move(
         if body.to_employee_id == a.employee_id:
             raise invalid("The asset is already with this person.", {"field": "toEmployeeId"})
         to_id = employees.get(db, p, body.to_employee_id).id
+    cat = db.get(AssetCategory, a.category_id)
+    condition = asset_files.check_condition(body.condition, bool(cat and cat.photo_slots))
+    photos = asset_files.take_photos(db, p, a, body.photo_ids, body.kind, condition)
     m = _move(
         db, p, asset_id=a.id, category_id=a.category_id, kind=body.kind, status="pending",
         from_employee_id=a.employee_id, to_employee_id=to_id, on_date=body.on_date or clock.today(), note=body.note,
     )  # fmt: skip
+    m.condition = condition
+    asset_files.attach(photos, m.id)
     what = "return" if body.kind == "returned" else "transfer"
     audit.record(db, p.id, "create", "asset_movement", m.id, None, label=f"Asset {_label(a)}: {what} asked for")
     db.commit()
@@ -547,7 +605,9 @@ def list_requests(
     """Hand-over requests. Someone who only approves a category (and cannot view assets) sees that category's."""
     mine = None
     if not (p.can("assets.view") or p.is_admin):
-        mine = list(db.scalars(select(AssetCategory.id).where(AssetCategory.approver_role_id == p.user.role_id)))
+        mine = list(
+            db.scalars(select(AssetCategoryApprover.category_id).where(AssetCategoryApprover.role_id == p.user.role_id))
+        )
         if not mine:
             raise forbidden()
     moves = list(
@@ -567,9 +627,9 @@ def list_requests(
 def _check_approver(db: Session, p: Principal, m: AssetMovement) -> None:
     c = db.get(AssetCategory, m.category_id)
     if not can_decide(p, c):
-        role = db.get(Role, c.approver_role_id) if c is not None and c.approver_role_id else None
-        if role is not None and c is not None:
-            raise forbidden(f"Only the {role.name} role approves {c.name} hand-overs.")
+        if c is not None and c.approver_roles:
+            names = ", ".join(x.name for x in c.approver_roles)
+            raise forbidden(f"{c.name} hand-overs are approved by: {names}.")
         raise forbidden()
 
 
@@ -631,3 +691,39 @@ def cancel_request(
     audit.record(db, p.id, "update", "asset_movement", m.id, None, label=f"Asset {_label(a)}: request withdrawn")
     db.commit()
     return _move_out(db, [m], p)[0]
+
+
+# ---------------------------------------------------------------- photos and documents (S, 2026-12-12)
+@router.post("/assets/{asset_id}/files", response_model=S.AssetFileStartOut, status_code=201)
+def start_asset_file(
+    asset_id: int, body: S.AssetFileStartIn, p: Principal = Depends(current_principal), db: Session = Depends(get_db)
+) -> S.AssetFileStartOut:
+    """Step 1 of a photo (for a hand-over) or a document (Mulkiya, insurance): a 5-minute link to upload it to."""
+    a = db.get(Asset, asset_id)
+    if a is None or not asset_files.may_upload(p, a, body.kind):
+        raise not_found("Asset")
+    asset_files.drop_unused(db)
+    _, out = asset_files.start(db, p, a, body)
+    db.commit()
+    return out
+
+
+@router.post("/asset-files/{file_id}/finish", response_model=S.AssetFileOut)
+def finish_asset_file(
+    file_id: int, p: Principal = Depends(current_principal), db: Session = Depends(get_db)
+) -> S.AssetFileOut:
+    f, a = asset_files.get(db, file_id)
+    try:
+        asset_files.finish(db, p, f, a)
+    except Exception:
+        db.commit()  # a bad upload is removed
+        raise
+    db.commit()
+    return asset_files.outs(db, [f])[0]
+
+
+@router.get("/assets/{asset_id}/documents", response_model=list[S.AssetDocSlotOut])
+def asset_documents(
+    asset_id: int, p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)
+) -> list[S.AssetDocSlotOut]:
+    return asset_files.documents(db, p, _asset(db, asset_id))

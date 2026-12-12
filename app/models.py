@@ -425,6 +425,7 @@ class User(Timestamps, Base):
     # which leave approval this person gives (S, 2026-12-11): manager | hr | finance, or none. Set on the Users page,
     # apart from the role, which only says what the person can see and change.
     leave_approval: Mapped[str | None] = mapped_column(String(20))
+    avatar_key: Mapped[str | None] = mapped_column(String(200))  # profile picture in storage (S, 2026-12-12)
     role: Mapped[Role] = relationship(lazy="joined")
     employee: Mapped["Employee | None"] = relationship(lazy="joined", foreign_keys=[employee_id])
     companies: Mapped[list[Company]] = relationship(
@@ -614,11 +615,23 @@ class AssetCategory(Tracked, Base):
     stock_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
-    # the role whose people approve hand-backs and transfers of this category (S, 2026-12-11: a role, not a
-    # person). Empty = anyone whose role has assets.approve.
-    approver_role_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("roles.id", ondelete="SET NULL", name="fk_asset_categories_approver_role")
+    # photos taken at each hand-over [{key, label}] and documents kept on the asset (S, 2026-12-12)
+    photo_slots: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    doc_slots: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    extra_photos: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")  # more photos allowed
+    # the roles whose people approve hand-backs and transfers of this category (S, 2026-12-11: roles, not people;
+    # several allowed; only the System Administrator sets them). None = anyone whose role has assets.approve.
+    approver_roles: Mapped[list["Role"]] = relationship(
+        secondary="asset_category_approvers", lazy="selectin", order_by="Role.name"
     )
+
+
+class AssetCategoryApprover(Base):
+    __tablename__ = "asset_category_approvers"
+    category_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("asset_categories.id", ondelete="CASCADE"), primary_key=True
+    )
+    role_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True)
 
 
 class Asset(Tracked, Base):
@@ -670,9 +683,42 @@ class AssetMovement(Tracked, Base):
     on_date: Mapped[date] = mapped_column(Date, nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")  # stock changes only
     note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    condition: Mapped[str | None] = mapped_column(String(60))  # at a hand-over (S, 2026-12-12)
     decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decision_note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+
+
+class AssetFile(Base):
+    """A photo taken at a hand-over (movement_id set once the hand-over is asked for) or a document kept on the
+    asset (a car's Mulkiya, insurance: the newest per slot is current, older ones are kept)."""
+
+    __tablename__ = "asset_files"
+    __table_args__ = (
+        CheckConstraint("kind IN ('photo', 'document')", name="ck_asset_files_kind"),
+        CheckConstraint("status IN ('uploading', 'ready', 'removed')", name="ck_asset_files_status"),
+        Index("ix_asset_files_asset", "asset_id", "kind"),
+        Index("ix_asset_files_movement", "movement_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    asset_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("assets.id", ondelete="CASCADE"), nullable=False)
+    movement_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("asset_movements.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    slot: Mapped[str] = mapped_column(String(60), nullable=False)
+    slot_label: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    storage_key: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    preview_key: Mapped[str | None] = mapped_column(String(200))
+    original_name: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="uploading")
+    # documents tied to the asset's fields: the number and dates entered with this copy
+    doc_number: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    start_date: Mapped[date | None] = mapped_column(Date)
+    expiry_date: Mapped[date | None] = mapped_column(Date)
+    uploaded_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 # ---------------------------------------------------------------- accommodation (S, 2026-12-11)
@@ -707,6 +753,33 @@ class Accommodation(Tracked, Base):
     )
 
 
+class TenancyFile(Base):
+    """An outside accommodation's tenancy contract (S, 2026-12-12), with the dates entered with it. The newest is
+    current; older ones are kept."""
+
+    __tablename__ = "tenancy_files"
+    __table_args__ = (
+        CheckConstraint("status IN ('uploading', 'ready', 'removed')", name="ck_tenancy_files_status"),
+        Index("ix_tenancy_files_accommodation", "accommodation_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    accommodation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("accommodations.id", ondelete="CASCADE"), nullable=False
+    )
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    contract_no: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    tenancy_start: Mapped[date | None] = mapped_column(Date)
+    tenancy_end: Mapped[date] = mapped_column(Date, nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    preview_key: Mapped[str | None] = mapped_column(String(200))
+    original_name: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="uploading")
+    uploaded_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class AccommodationRoom(Tracked, Base):
     __tablename__ = "accommodation_rooms"
     __table_args__ = (
@@ -720,3 +793,92 @@ class AccommodationRoom(Tracked, Base):
     room_no: Mapped[str] = mapped_column(String(30), nullable=False)
     beds: Mapped[int | None] = mapped_column(Integer)  # S will give the beds per room later
     accommodation: Mapped[Accommodation] = relationship(back_populates="rooms")
+
+
+# ---------------------------------------------------------------- uploaded documents (S, 2026-12-12)
+FILE_STATUSES = ("uploading", "ready", "removed")
+# why a file was uploaded (S, 2026-12-12): the first copy, a renewal (new dates, maybe a new number), or a correction
+# (the file in its place was the wrong one)
+FILE_REASONS = ("new", "renewal", "correction")
+
+
+class FileType(Tracked, Base):
+    """A document kept in a person's folder (Passport copy, Photo, ...). for_employee / for_visit_visa say which
+    folder lists it; 'required' ones count as missing until uploaded; 'multiple' types hold several files
+    (certificates, family) instead of one current file with older versions. linked_doc copies the number and
+    expiry into the passport / ID record that drives the expiry reminders."""
+
+    __tablename__ = "file_types"
+    __table_args__ = (
+        CheckConstraint(f"linked_doc IS NULL OR {_in('linked_doc', DOC_TYPES)}", name="ck_file_types_linked_doc"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    code: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)  # used in file names
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    for_employee: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    for_visit_visa: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    required: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    multiple: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    has_number: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    has_expiry: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    is_private: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    linked_doc: Mapped[str | None] = mapped_column(String(20))
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+
+
+class StoredFile(Base):
+    """One uploaded file. The file itself is in the storage bucket under storage_key, which never changes; the
+    name people see is built from the naming pattern when the file is opened. A new upload of a single-file type
+    makes the previous one an older version (is_current false); nothing is overwritten. A visit visa person's
+    files get employee_id too when they are made an employee."""
+
+    __tablename__ = "stored_files"
+    __table_args__ = (
+        CheckConstraint(_in("status", FILE_STATUSES), name="ck_stored_files_status"),
+        CheckConstraint("employee_id IS NOT NULL OR visit_visa_id IS NOT NULL", name="ck_stored_files_owner"),
+        CheckConstraint(_in("reason", FILE_REASONS), name="ck_stored_files_reason"),
+        Index("ix_stored_files_employee", "employee_id", "file_type_id"),
+        Index("ix_stored_files_visit_visa", "visit_visa_id", "file_type_id"),
+        Index("ix_stored_files_expiry", "expiry_date"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    file_type_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("file_types.id", ondelete="RESTRICT"), nullable=False
+    )
+    employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="CASCADE"))
+    visit_visa_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("visit_visas.id", ondelete="SET NULL"))
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    replaces_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("stored_files.id", ondelete="SET NULL"))
+    doc_number: Mapped[str] = mapped_column(String(50), nullable=False, server_default="")
+    issue_date: Mapped[date | None] = mapped_column(Date)
+    expiry_date: Mapped[date | None] = mapped_column(Date)
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    reason: Mapped[str] = mapped_column(String(12), nullable=False, server_default="new")
+    renewed_on: Mapped[date | None] = mapped_column(Date)
+    storage_key: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    preview_key: Mapped[str | None] = mapped_column(String(200))
+    original_name: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="uploading")
+    uploaded_on: Mapped[date] = mapped_column(Date, nullable=False)
+    uploaded_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    removed_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    remove_note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    file_type: Mapped[FileType] = relationship(lazy="joined")
+
+
+class AppSetting(Base):
+    """Small settings kept in the database (the file naming patterns)."""
+
+    __tablename__ = "app_settings"
+    key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))

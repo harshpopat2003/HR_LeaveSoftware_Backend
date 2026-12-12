@@ -86,6 +86,10 @@ PERMISSIONS = [
     ("assets.manage", "Add, edit and give out assets; ask for returns and transfers", "Assets"),
     ("assets.approve", "Approve asset returns and transfers", "Assets"),
     ("assets.history", "See the full history of an asset", "Assets"),
+    ("assets.documents", "Renew asset documents (Mulkiya, insurance) with the new date and scan", "Assets"),
+    ("files.view", "Open employee and visit visa document folders", "Documents"),
+    ("files.upload", "Upload, replace and remove documents", "Documents"),
+    ("files.private", "Open private documents", "Documents"),
     ("self.view", "See own details and assets, ask to hand back own assets", "My account"),
 ]
 SELF_ONLY = {"self.view"}  # only for the Employee role: an admin's login is not an employee's
@@ -111,6 +115,8 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "assets.view",
             "assets.approve",
             "assets.history",
+            "assets.documents",
+            "files.view",
         ],
     ),
     (
@@ -131,6 +137,10 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "assets.view",
             "assets.manage",
             "assets.history",
+            "assets.documents",
+            "files.view",
+            "files.upload",
+            "files.private",
         ],
     ),
 ]

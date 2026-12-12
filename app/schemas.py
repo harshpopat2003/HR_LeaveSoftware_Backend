@@ -100,6 +100,21 @@ class MeOut(Camel):
     approves_assets: bool = False  # approves asset hand-overs (assets.approve, or set on an asset category)
     # the line under the name in the sidebar: "SPE122 · SALES EXECUTIVE" for an employee's login, else the role
     subtitle: str = ""
+    avatar_url: str | None = None  # profile picture (optional), a link that lasts 12 hours
+
+
+class AvatarStartIn(CamelIn):
+    content_type: str = Field(min_length=1, max_length=100)
+    size: int = Field(gt=0)
+
+
+class AvatarStartOut(Camel):
+    key: str
+    upload: "UploadTargetOut"
+
+
+class AvatarFinishIn(CamelIn):
+    key: str = Field(min_length=1, max_length=200)
 
 
 class TokenOut(Camel):
@@ -869,6 +884,7 @@ class UserOut(Camel):
     id: int
     username: str
     full_name: str
+    avatar_url: str | None = None
     email: str | None
     role: RoleRef
     is_active: bool
@@ -1200,13 +1216,27 @@ class AssetField(CamelIn):
     alert: bool = False  # warn before this date passes (dates only)
 
 
+class AssetSlot(CamelIn):
+    """A photo taken at each hand-over, or a document kept on the asset (S, 2026-12-12)."""
+
+    key: str = Field("", max_length=60)
+    label: str = Field(min_length=1, max_length=60)
+    # documents only: the asset's fields a renewal updates (keys of the category's fields)
+    expiry_field: str = Field("", max_length=60)
+    number_field: str = Field("", max_length=60)
+    start_field: str = Field("", max_length=60)
+
+
 class AssetCategoryIn(CamelIn):
     name: str = Field(min_length=1, max_length=60)
     code: str = Field(min_length=1, max_length=10, pattern=r"^[A-Za-z0-9]+$")
     kind: Literal["item", "stock"] = "item"
     fields: list[AssetField] = Field(default_factory=list, max_length=30)
     is_active: bool = True
-    approver_role_id: int | None = None  # the role whose people approve this category's hand-overs
+    approver_role_ids: list[int] = []  # roles whose people approve this category's hand-overs (admin only)
+    photo_slots: list[AssetSlot] | None = Field(None, max_length=12)  # None = one "Photo" for items, none for stock
+    doc_slots: list[AssetSlot] = Field(default_factory=list, max_length=12)
+    extra_photos: int = Field(0, ge=0, le=10)  # how many more photos may be added at a hand-over
 
 
 class AssetCategoryPatch(CamelIn):
@@ -1214,7 +1244,10 @@ class AssetCategoryPatch(CamelIn):
     code: str | None = Field(None, min_length=1, max_length=10, pattern=r"^[A-Za-z0-9]+$")
     fields: list[AssetField] | None = Field(None, max_length=30)
     is_active: bool | None = None
-    approver_role_id: int | None = None  # None with the field sent: anyone with assets.approve
+    approver_role_ids: list[int] | None = None  # [] = anyone with assets.approve (System Administrator only)
+    photo_slots: list[AssetSlot] | None = Field(None, max_length=12)
+    doc_slots: list[AssetSlot] | None = Field(None, max_length=12)
+    extra_photos: int | None = Field(None, ge=0, le=10)
 
 
 class AssetCategoryOut(Camel):
@@ -1229,8 +1262,11 @@ class AssetCategoryOut(Camel):
     total: int = 0
     free: int = 0
     assigned: int = 0
-    approver_role_id: int | None = None
-    approver_role: str | None = None  # the role's name
+    approver_role_ids: list[int] = []
+    approver_role_names: list[str] = []  # the roles' names
+    photo_slots: list[dict[str, Any]] = []
+    doc_slots: list[dict[str, Any]] = []
+    extra_photos: int = 0
 
 
 class StockChangeIn(CamelIn):
@@ -1261,6 +1297,8 @@ class AssetGiveIn(CamelIn):
     employee_id: int
     on_date: date | None = None
     note: str = Field("", max_length=500)
+    condition: str | None = Field(None, max_length=60)  # needed when the category takes photos
+    photo_ids: list[int] = Field(default_factory=list, max_length=40)  # photos taken when it is given
 
 
 class AssetRequestIn(CamelIn):
@@ -1268,6 +1306,8 @@ class AssetRequestIn(CamelIn):
     to_employee_id: int | None = None
     on_date: date | None = None
     note: str = Field("", max_length=500)
+    condition: str | None = Field(None, max_length=60)
+    photo_ids: list[int] = Field(default_factory=list, max_length=40)
 
 
 class AssetNoteIn(CamelIn):
@@ -1281,18 +1321,73 @@ class SelfHandBackIn(CamelIn):
     reason: str = Field(min_length=1, max_length=60)
     condition: str = Field(min_length=1, max_length=60)
     note: str = Field("", max_length=400)
+    photo_ids: list[int] = Field(default_factory=list, max_length=40)
 
 
 class HandBackOptions(Camel):
     reasons: list[str]
     conditions: list[str]
     latest_days: int  # how far ahead the date may be
+    damage_conditions: list[str] = []  # these need at least one damage photo
+    damage_max: int = 0  # most damage photos at one hand-over
 
 
 class PersonRef(Camel):
     id: int
     emp_no: str
     name: str
+
+
+class AssetFileOut(Camel):
+    id: int
+    kind: str  # photo | document
+    slot: str
+    slot_label: str
+    original_name: str
+    content_type: str
+    size_bytes: int
+    url: str  # opens it (5 minutes)
+    preview_url: str | None
+    is_current: bool
+    uploaded_by: str | None
+    uploaded_at: datetime
+    doc_number: str = ""
+    start_date: date | None = None
+    expiry_date: date | None = None
+
+
+class AssetFileStartIn(CamelIn):
+    kind: Literal["photo", "document"] = "photo"
+    slot: str = Field(min_length=1, max_length=60)
+    file_name: str = Field("", max_length=255)
+    content_type: str = Field(min_length=1, max_length=100)
+    size: int = Field(gt=0)
+    preview_size: int | None = Field(None, gt=0)
+    # a document tied to the asset's fields: the new number and dates (a renewal needs the new expiry date)
+    doc_number: str = Field("", max_length=60)
+    start_date: date | None = None
+    expiry_date: date | None = None
+
+
+class AssetFileStartOut(Camel):
+    file: AssetFileOut
+    upload: "UploadTargetOut"
+    preview_upload: "UploadTargetOut | None"
+
+
+class AssetDocSlotOut(Camel):
+    key: str
+    label: str
+    current: AssetFileOut | None
+    older: list[AssetFileOut]
+    # what a renewal asks for, with the values on the asset now ("" / None when the category has no such field)
+    number_label: str = ""
+    number: str = ""
+    start_label: str = ""
+    start: date | None = None
+    expiry_label: str = ""
+    expiry: date | None = None
+    can_renew: bool = False
 
 
 class AssetMoveOut(Camel):
@@ -1315,6 +1410,8 @@ class AssetMoveOut(Camel):
     decided_at: datetime | None
     decision_note: str
     can_decide: bool = False  # the signed-in person approves this request
+    photos: list["AssetFileOut"] = []  # taken at this hand-over (S, 2026-12-12)
+    condition: str | None = None
 
 
 class ApproverOption(Camel):
@@ -1335,6 +1432,8 @@ class SelfAssetOut(Camel):
     asset: "AssetOut"
     fields: list[AssetFieldValue]
     history: list[AssetMoveOut]
+    photo_slots: list[dict[str, Any]] = []  # photos to take when handing it back
+    extra_photos: int = 0
 
 
 class AssetOut(Camel):
@@ -1413,6 +1512,37 @@ class OccupantOut(Camel):
     room_no: str
 
 
+class TenancyFileOut(Camel):
+    id: int
+    is_current: bool
+    contract_no: str
+    tenancy_start: date | None
+    tenancy_end: date
+    original_name: str
+    content_type: str
+    size_bytes: int
+    url: str  # opens it (5 minutes)
+    preview_url: str | None
+    uploaded_by: str | None
+    uploaded_at: datetime
+
+
+class TenancyStartIn(CamelIn):
+    file_name: str = Field("", max_length=255)
+    content_type: str = Field(min_length=1, max_length=100)
+    size: int = Field(gt=0)
+    preview_size: int | None = Field(None, gt=0)
+    contract_no: str = Field("", max_length=60)
+    tenancy_start: date | None = None
+    tenancy_end: date
+
+
+class TenancyStartOut(Camel):
+    file: TenancyFileOut
+    upload: "UploadTargetOut"
+    preview_upload: "UploadTargetOut | None"
+
+
 class AccommodationOut(Camel):
     id: int
     kind: AccommodationKind
@@ -1434,6 +1564,8 @@ class AccommodationOut(Camel):
     rooms: list[RoomOut]
     beds: int | None  # all rooms' beds, None while any room's beds are not given
     occupants: list[OccupantOut]
+    contract: TenancyFileOut | None = None  # the current tenancy contract (outside accommodation)
+    older_contracts: list[TenancyFileOut] = []
 
 
 class AccommodationBrief(Camel):
@@ -1450,9 +1582,177 @@ class AccommodationBrief(Camel):
     tenancy_end: date | None
     tenancy_days_left: int | None
     tenancy_level: Literal["none", "expired", "soon", "ok"]
+    contract: TenancyFileOut | None = None
 
 
 EmployeeOut.model_rebuild()
 UserOut.model_rebuild()
 SelfOverview.model_rebuild()
 SelfAssetOut.model_rebuild()
+
+
+# ---------------------------------------------------------------- uploaded documents (S, 2026-12-12)
+FileOwnerKind = Literal["employee", "visit_visa"]
+
+
+class FileTypeIn(CamelIn):
+    code: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9-]+$")
+    name: str = Field(min_length=1, max_length=80)
+    for_employee: bool = True
+    for_visit_visa: bool = False
+    required: bool = False
+    multiple: bool = False
+    has_number: bool = False
+    has_expiry: bool = False
+    is_private: bool = False
+    linked_doc: DocTypeIn | None = None
+    sort_order: int = 0
+    is_active: bool = True
+
+
+class FileTypePatch(CamelIn):
+    code: str | None = Field(None, min_length=1, max_length=20, pattern=r"^[A-Za-z0-9-]+$")
+    name: str | None = Field(None, min_length=1, max_length=80)
+    for_employee: bool | None = None
+    for_visit_visa: bool | None = None
+    required: bool | None = None
+    multiple: bool | None = None
+    has_number: bool | None = None
+    has_expiry: bool | None = None
+    is_private: bool | None = None
+    linked_doc: DocTypeIn | Literal[""] | None = None  # "" = not linked
+    sort_order: int | None = None
+    is_active: bool | None = None
+
+
+class FileTypeOut(Camel):
+    id: int
+    code: str
+    name: str
+    for_employee: bool
+    for_visit_visa: bool
+    required: bool
+    multiple: bool
+    has_number: bool
+    has_expiry: bool
+    is_private: bool
+    linked_doc: str | None
+    sort_order: int
+    is_active: bool
+
+
+class NamingPair(Camel):
+    with_expiry: str
+    without_expiry: str
+
+
+class FileNamingOut(Camel):
+    patterns: NamingPair
+    defaults: NamingPair
+    tokens: dict[str, str]
+    examples: NamingPair
+
+
+class FileNamingIn(CamelIn):
+    with_expiry: str = Field(min_length=1, max_length=200)
+    without_expiry: str = Field(min_length=1, max_length=200)
+
+
+class FileStartIn(CamelIn):
+    file_type_id: int
+    file_name: str = Field("", max_length=255)
+    content_type: str = Field(min_length=1, max_length=100)
+    size: int = Field(gt=0)
+    preview_size: int | None = Field(None, gt=0)  # a photo's small preview, made in the browser
+    doc_number: str = Field("", max_length=50)
+    issue_date: date | None = None
+    expiry_date: date | None = None
+    note: str = Field("", max_length=1000)
+    replaces_id: int | None = None  # a type with several files: the file this one replaces
+    # new = the first copy; renewal = new dates (and maybe a new number); correction = the file there was wrong
+    reason: Literal["new", "renewal", "correction"] = "new"
+    renewed_on: date | None = None  # renewal only; today when not given
+
+
+class UploadTargetOut(Camel):
+    url: str
+    method: str
+    headers: dict[str, str]
+
+
+class StoredFileOut(Camel):
+    id: int
+    file_type_id: int
+    type_code: str
+    type_name: str
+    display_name: str
+    original_name: str
+    content_type: str
+    size_bytes: int
+    version: int
+    is_current: bool
+    doc_number: str
+    issue_date: date | None
+    expiry_date: date | None
+    expiry_level: str | None  # expired | soon | ok, None without an expiry
+    note: str
+    reason: str
+    renewed_on: date | None
+    replaced_on: date | None  # an older file: the day the newer one came
+    replaced_how: str | None  # renewal | correction
+    has_preview: bool
+    preview_url: str | None  # a 5-minute link to the small preview, so a folder shows pictures without more calls
+    status: str
+    uploaded_on: date
+    uploaded_by_name: str
+    can_remove: bool
+
+
+class FileStartOut(Camel):
+    file: StoredFileOut
+    upload: UploadTargetOut
+    preview_upload: UploadTargetOut | None
+
+
+class FileRemoveIn(CamelIn):
+    note: str = Field("", max_length=500)
+
+
+class FileLinkOut(Camel):
+    url: str
+    file_name: str
+
+
+class FolderTypeOut(Camel):
+    type: FileTypeOut
+    files: list[StoredFileOut]  # current files
+    older: list[StoredFileOut]  # older versions, newest first
+    missing: bool
+    hidden: bool  # a private type this login may not open (count only)
+
+
+class FolderOut(Camel):
+    kind: FileOwnerKind
+    id: int
+    code: str
+    name: str
+    subtitle: str
+    can_upload: bool
+    uploaded: int
+    required: int
+    missing: list[str]
+    types: list[FolderTypeOut]
+
+
+class FolderSummaryOut(Camel):
+    kind: FileOwnerKind
+    id: int
+    code: str
+    name: str
+    subtitle: str
+    status: str
+    files: int
+    uploaded: int
+    required: int
+    missing: list[str]
+    expiring: int

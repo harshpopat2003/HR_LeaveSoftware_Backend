@@ -277,14 +277,16 @@ def user_out(u: User) -> S.UserOut:
     from sqlalchemy.orm import object_session
 
     from app.clock import now_utc
-    from app.models import AssetCategory
+    from app.models import AssetCategory, AssetCategoryApprover
+    from app.services import avatars
 
     db = object_session(u)
     cats = (
         list(
             db.scalars(
                 select(AssetCategory.name)
-                .where(AssetCategory.approver_role_id == u.role_id)
+                .join(AssetCategoryApprover, AssetCategoryApprover.category_id == AssetCategory.id)
+                .where(AssetCategoryApprover.role_id == u.role_id)
                 .order_by(AssetCategory.name)
             )
         )
@@ -309,4 +311,5 @@ def user_out(u: User) -> S.UserOut:
         else None,
         leave_approval=u.leave_approval,
         asset_categories=cats,
+        avatar_url=avatars.url(u),
     )

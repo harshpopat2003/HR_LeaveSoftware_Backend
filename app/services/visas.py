@@ -19,7 +19,7 @@ from app import schemas as S
 from app.deps import Principal, ensure_company
 from app.errors import conflict, invalid, not_found
 from app.models import Cancellation, Employee, VisitVisa
-from app.services import audit
+from app.services import audit, files
 from app.services import employees as emp_svc
 
 PREFIX = {"A": "SPE", "B": "SPW", "C": "SPP"}
@@ -136,6 +136,7 @@ def convert(db: Session, p: Principal, v: VisitVisa, body: S.EmployeeCreate) -> 
     _check_open(v)
     e = emp_svc.create(db, p, body)
     v.stage, v.employee_id, v.updated_by = "converted", e.id, p.id
+    files.move_to_employee(db, v.id, e.id)
     db.flush()
     audit.record(db, p.id, "convert", "visit_visa", v.id, after={"employee_id": e.id, "emp_no": e.emp_no})
     return e

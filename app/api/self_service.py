@@ -14,7 +14,7 @@ from app.db import get_db
 from app.deps import Principal, require
 from app.errors import conflict, invalid, not_found
 from app.models import Asset, AssetCategory, AssetMovement, Employee, LeaveRequest
-from app.services import audit, present
+from app.services import asset_files, audit, present
 from app.services import employees as emp_svc
 from app.services import leaves as leave_svc
 from app.services.rules import RulesCache
@@ -51,13 +51,12 @@ HAND_BACK_REASONS = [
     "Not working / damaged",
     "Other",
 ]
-ASSET_CONDITIONS = ["Good, working", "Small damage / needs service", "Damaged / not working"]
 HAND_BACK_LATEST_DAYS = 90
 
 
 @router.get("/hand-back-options", response_model=S.HandBackOptions)
 def hand_back_options(_: Principal = Depends(require("self.view"))) -> S.HandBackOptions:
-    return S.HandBackOptions(reasons=HAND_BACK_REASONS, conditions=ASSET_CONDITIONS, latest_days=HAND_BACK_LATEST_DAYS)
+    return asset_files.hand_over_options(HAND_BACK_REASONS, HAND_BACK_LATEST_DAYS)
 
 
 @router.post("/assets/{asset_id}/hand-back", response_model=S.AssetMoveOut, status_code=201)
@@ -76,15 +75,17 @@ def ask_hand_back(
         raise invalid(f"Pick a date from today up to {HAND_BACK_LATEST_DAYS} days ahead.", {"field": "onDate"})
     if body.reason not in HAND_BACK_REASONS:
         raise invalid("Pick a reason from the list.", {"field": "reason"})
-    if body.condition not in ASSET_CONDITIONS:
-        raise invalid("Pick the condition from the list.", {"field": "condition"})
+    condition = asset_files.check_condition(body.condition, True)
     if body.reason == "Other" and not body.note.strip():
         raise invalid("Write the reason in the note.", {"field": "note"})
+    photos = asset_files.take_photos(db, p, a, body.photo_ids, "returned", condition)
     note = " · ".join(x for x in (f"Reason: {body.reason}", f"Condition: {body.condition}", body.note.strip()) if x)
     m = _move(
         db, p, asset_id=a.id, category_id=a.category_id, kind="returned", status="pending",
         from_employee_id=e.id, to_employee_id=None, on_date=body.on_date, note=note,
     )  # fmt: skip
+    m.condition = condition
+    asset_files.attach(photos, m.id)
     audit.record(
         db, p.id, "create", "asset_movement", m.id, None, label=f"Asset {_label(a)}: return asked for by the employee"
     )
@@ -134,7 +135,13 @@ def my_asset(
             .order_by(AssetMovement.id.desc())
         )
     )
-    return S.SelfAssetOut(asset=_asset_out(db, [a])[0], fields=fields, history=_move_out(db, moves))
+    return S.SelfAssetOut(
+        asset=_asset_out(db, [a])[0],
+        fields=fields,
+        history=_move_out(db, moves),
+        photo_slots=list(cat.photo_slots) if cat else [],
+        extra_photos=cat.extra_photos if cat else 0,
+    )
 
 
 # ---------------------------------------------------------------- leave

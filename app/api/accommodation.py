@@ -12,10 +12,10 @@ from app import clock
 from app import schemas as S
 from app.db import get_db
 from app.deps import Principal, require
-from app.errors import conflict, not_found
+from app.errors import conflict, invalid, not_found
 from app.models import Accommodation, AccommodationRoom, Employee
 from app.services import accommodation as svc
-from app.services import audit
+from app.services import audit, tenancy_files
 
 router = APIRouter(tags=["accommodation"])
 
@@ -46,9 +46,17 @@ def _residents(db: Session, ids: list[int]) -> dict[int, list[Employee]]:
     return out
 
 
+def _with_contract(db: Session, outs: list[S.AccommodationOut]) -> list[S.AccommodationOut]:
+    files = tenancy_files.by_place(db, [o.id for o in outs if o.kind == "outside"])
+    for o in outs:
+        if o.id in files:
+            o.contract, o.older_contracts = files[o.id]
+    return outs
+
+
 def _one(db: Session, a: Accommodation) -> S.AccommodationOut:
     db.refresh(a)
-    return svc.out(a, _residents(db, [a.id])[a.id], clock.today())
+    return _with_contract(db, [svc.out(a, _residents(db, [a.id])[a.id], clock.today())])[0]
 
 
 def _flush(db: Session, what: str) -> None:
@@ -66,7 +74,7 @@ def list_accommodations(
     rows = list(db.scalars(select(Accommodation).order_by(Accommodation.kind, Accommodation.name)))
     people = _residents(db, [a.id for a in rows])
     t = clock.today()
-    return [svc.out(a, people[a.id], t) for a in rows]
+    return _with_contract(db, [svc.out(a, people[a.id], t) for a in rows])
 
 
 @router.get("/accommodations/{acc_id}", response_model=S.AccommodationOut)
@@ -97,7 +105,13 @@ def update_accommodation(
 ) -> S.AccommodationOut:
     a = _get(db, acc_id)
     before = audit.snap(a)
-    for k, v in body.model_dump(exclude_unset=True).items():
+    changes = body.model_dump(exclude_unset=True)
+    if "tenancy_end" in changes and changes["tenancy_end"] != a.tenancy_end and tenancy_files.has_contract(db, a.id):
+        # S, 2026-12-12: a new end date comes with the new contract
+        raise invalid(
+            "Renew the tenancy contract to change the end date, with the new contract.", {"field": "tenancyEnd"}
+        )
+    for k, v in changes.items():
         if v is None and k not in ("tenancy_start", "tenancy_end"):
             continue  # a text field sent empty-as-null keeps its value; send "" to clear it
         setattr(a, k, v)
@@ -170,3 +184,31 @@ def delete_room(
     db.delete(r)
     db.commit()
     return _one(db, _get(db, acc_id))
+
+
+# ---------------------------------------------------------------- tenancy contract (S, 2026-12-12)
+@router.post("/accommodations/{acc_id}/contract", response_model=S.TenancyStartOut, status_code=201)
+def start_contract(
+    acc_id: int,
+    body: S.TenancyStartIn,
+    p: Principal = Depends(require("employees.edit")),
+    db: Session = Depends(get_db),
+) -> S.TenancyStartOut:
+    """Step 1: the dates and a 5-minute link to upload the contract to."""
+    out = tenancy_files.start(db, p, _get(db, acc_id), body)
+    db.commit()
+    return out
+
+
+@router.post("/tenancy-files/{file_id}/finish", response_model=S.AccommodationOut)
+def finish_contract(
+    file_id: int, p: Principal = Depends(require("employees.edit")), db: Session = Depends(get_db)
+) -> S.AccommodationOut:
+    f, a = tenancy_files.get(db, file_id)
+    try:
+        tenancy_files.finish(db, p, f, a)
+    except Exception:
+        db.commit()  # a bad upload is removed
+        raise
+    db.commit()
+    return _one(db, a)
