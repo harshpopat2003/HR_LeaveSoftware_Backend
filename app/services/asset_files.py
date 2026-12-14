@@ -88,6 +88,7 @@ def file_out(f: AssetFile, users: dict[int, str]) -> S.AssetFileOut:
         uploaded_by=users.get(f.uploaded_by) if f.uploaded_by else None,
         uploaded_at=f.created_at,
         doc_number=f.doc_number,
+        note=f.note,
         start_date=f.start_date,
         expiry_date=f.expiry_date,
     )
@@ -115,21 +116,26 @@ def start(db: Session, p: Principal, a: Asset, body: S.AssetFileStartIn) -> tupl
         raise invalid("The preview is too large.", {"field": "previewSize"})
     number, start_on, expiry = "", None, None
     if body.kind == "document":
+        # S, 2026-12-14: the first copy is uploaded with its date as it is (any date, e.g. already expired);
+        # a renewal needs a later date; an update replaces the copy and may keep or correct the dates
+        cur = current_document(db, a.id, slot["key"])
+        renewing = cur is not None and body.mode == "renew"
         exp_f, num_f, start_f = (_field(c, slot.get(k)) for k in ("expiry_field", "number_field", "start_field"))
         if exp_f is not None:
-            if body.expiry_date is None:
-                raise invalid(f"Enter the new {exp_f['label'].lower()}.", {"field": "expiryDate"})
             now = _as_date(a.details.get(exp_f["key"]))
-            if now is not None and body.expiry_date <= now:
+            expiry = body.expiry_date or (now if cur is not None and not renewing else None)
+            if expiry is None:
+                what = "new " if renewing else ""
+                raise invalid(f"Enter the {what}{exp_f['label'].lower()}.", {"field": "expiryDate"})
+            if renewing and now is not None and expiry <= now:
                 raise invalid(
                     f"The new {exp_f['label'].lower()} must be later than the current one ({now:%d %b %Y}).",
                     {"field": "expiryDate"},
                 )
-            expiry = body.expiry_date
         if num_f is not None:
             number = body.doc_number.strip() or str(a.details.get(num_f["key"]) or "")
         if start_f is not None:
-            start_on = body.start_date
+            start_on = body.start_date or (cur.start_date if cur is not None and not renewing else None)
             if start_on and expiry and start_on >= expiry:
                 raise invalid("The start date must be before the expiry date.", {"field": "startDate"})
     key = f"{folder(a)}/{uuid.uuid4().hex}"
@@ -138,6 +144,7 @@ def start(db: Session, p: Principal, a: Asset, body: S.AssetFileStartIn) -> tupl
         preview_key=f"{key}-p" if body.preview_size else None, original_name=body.file_name,
         content_type=body.content_type, size_bytes=body.size, uploaded_by=p.id,
         doc_number=number, start_date=start_on, expiry_date=expiry,
+        note=body.note.strip() if body.kind == "document" else "",
     )  # fmt: skip
     db.add(f)
     db.flush()
@@ -149,6 +156,14 @@ def start(db: Session, p: Principal, a: Asset, body: S.AssetFileStartIn) -> tupl
         upload=S.UploadTargetOut(url=main.url, method=main.method, headers=main.headers),
         preview_upload=S.UploadTargetOut(url=prev.url, method=prev.method, headers=prev.headers) if prev else None,
     )
+
+
+def current_document(db: Session, asset_id: int, slot: str) -> AssetFile | None:
+    q = select(AssetFile).where(
+        AssetFile.asset_id == asset_id, AssetFile.kind == "document", AssetFile.slot == slot,
+        AssetFile.status == "ready", AssetFile.is_current.is_(True),
+    )  # fmt: skip
+    return db.scalar(q.limit(1))
 
 
 def get(db: Session, file_id: int) -> tuple[AssetFile, Asset]:
@@ -195,6 +210,13 @@ def finish(db: Session, p: Principal, f: AssetFile, a: Asset) -> AssetFile:
             f.preview_key = None
     f.status = "ready"
     if f.kind == "document":
+        prev = current_document(db, a.id, f.slot)
+        if prev is None:
+            verb = "uploaded"
+        elif f.expiry_date and prev.expiry_date and f.expiry_date > prev.expiry_date:
+            verb = "renewed"
+        else:
+            verb = "updated with a new copy"
         for old in db.scalars(
             select(AssetFile).where(
                 AssetFile.asset_id == a.id, AssetFile.kind == "document", AssetFile.slot == f.slot,
@@ -207,9 +229,43 @@ def finish(db: Session, p: Principal, f: AssetFile, a: Asset) -> AssetFile:
         _apply_to_asset(db, a, f)
         audit.record(
             db, p.id, "upload", "asset", a.id, None, {"details": before}, {"details": dict(a.details)},
-            label=f"{f.slot_label} of asset {a.code} {'renewed' if f.expiry_date else 'uploaded'}",
+            label=f"{f.slot_label} of asset {a.code} {verb}",
         )  # fmt: skip
     db.flush()
+    return f
+
+
+def update_details(db: Session, p: Principal, f: AssetFile, a: Asset, body: S.AssetFileDetailsIn) -> AssetFile:
+    """Corrects the number, dates or note of the current copy without a new file (S, 2026-12-14: update and
+    change the expiry date). The asset's own fields follow, so the expiry warning does too."""
+    if f.kind != "document" or f.status != "ready" or not f.is_current:
+        raise invalid("Only the current copy of a document can be updated.")
+    if not may_upload(p, a, "document"):
+        raise forbidden()
+    c = db.get(AssetCategory, a.category_id)
+    assert c is not None
+    slot = next((x for x in c.doc_slots if x["key"] == f.slot), {})
+    exp_f, num_f, start_f = (_field(c, slot.get(k)) for k in ("expiry_field", "number_field", "start_field"))
+    changes = body.model_dump(exclude_unset=True)
+    if "expiry_date" in changes and exp_f is not None:
+        if changes["expiry_date"] is None:
+            raise invalid(f"Enter the {exp_f['label'].lower()}.", {"field": "expiryDate"})
+        f.expiry_date = changes["expiry_date"]
+    if "start_date" in changes and start_f is not None:
+        f.start_date = changes["start_date"]
+    if f.start_date and f.expiry_date and f.start_date >= f.expiry_date:
+        raise invalid("The start date must be before the expiry date.", {"field": "startDate"})
+    if changes.get("doc_number") is not None and num_f is not None:
+        f.doc_number = changes["doc_number"].strip()
+    if changes.get("note") is not None:
+        f.note = changes["note"].strip()
+    before = dict(a.details)
+    _apply_to_asset(db, a, f)
+    db.flush()
+    audit.record(
+        db, p.id, "update", "asset", a.id, None, {"details": before}, {"details": dict(a.details)},
+        label=f"{f.slot_label} details of asset {a.code} updated",
+    )  # fmt: skip
     return f
 
 

@@ -94,6 +94,8 @@ PERMISSIONS = [
     ("team.leaves", "Approve first and record leave for the employees they head", "My account"),
     ("team.assign", "Assign employees to a head of department", "Leave"),
     ("increments.manage", "Record salary increments with their documents", "Employees"),
+    ("licenses.view", "View trade licenses and their documents", "Company"),
+    ("licenses.manage", "Add trade licenses, upload and renew their documents", "Company"),
 ]
 # only for employees' own logins (Employee, Head of department): an admin's login is not an employee's
 SELF_ONLY = {"self.view", "team.leaves"}
@@ -123,6 +125,8 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "files.view",
             "team.assign",
             "increments.manage",
+            "licenses.view",
+            "licenses.manage",
         ],
     ),
     (
@@ -166,6 +170,8 @@ ROLES.append(
             "reports.view",
             "team.assign",
             "increments.manage",
+            "licenses.view",
+            "licenses.manage",
         ],
     )
 )
@@ -807,6 +813,7 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     ap.add_argument("--leave-salary", type=Path, help="JSON file with leave salary payments")
     ap.add_argument("--employee-login", help="emp no: create a login with the Employee role for this employee")
     ap.add_argument("--employee-password", help="password for --employee-login (otherwise a random one is printed)")
+    ap.add_argument("--licenses", type=Path, help="JSON file with the trade licenses (import/build_licenses.py), once")
     ap.add_argument(
         "--demo-head",
         action="store_true",
@@ -875,6 +882,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         head = seed_head(db, DEMO_HEAD[0], DEMO_HEAD[1], DEMO_PASSWORD) if args.demo_head else None
         # S, 2026-12-14: the team members get an Employee login too, to try the leave flow with the head
         team_logins = [seed_employee_login(db, no, DEMO_PASSWORD) for no in head["team"]] if head else []
+        licenses_added = None
+        if args.licenses:
+            from app.services import licenses as license_svc
+
+            licenses_added = license_svc.load(db, json.loads(args.licenses.read_text(encoding="utf-8")))
         extra = None
         if args.add_leave_salary:
             extra = add_leave_salary(db, json.loads(args.add_leave_salary.read_text(encoding="utf-8")))
@@ -884,6 +896,8 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print("Demo logins: admin, manager, hr1, hr2 (password demo123).")  # noqa: T201
     elif generated:
         print(f"Admin login created. Username: admin  Password: {generated}  (shown once, change it after signing in)")  # noqa: T201
+    if licenses_added is not None:
+        print(f"Loaded {licenses_added} trade licenses." if licenses_added else "Not loaded: licenses already exist.")  # noqa: T201
     if head is not None:
         pw_note = f"Password: {head['password']}" if head["password"] else "(login was already there)"
         print(f"Head of department login: {head['username']}  {pw_note}  Team: {', '.join(head['team']) or 'none'}")  # noqa: T201

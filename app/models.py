@@ -741,6 +741,7 @@ class AssetFile(Base):
     doc_number: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
     start_date: Mapped[date | None] = mapped_column(Date)
     expiry_date: Mapped[date | None] = mapped_column(Date)
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")  # optional, with a document
     uploaded_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -775,6 +776,90 @@ class Accommodation(Tracked, Base):
         cascade="all, delete-orphan",
         order_by="AccommodationRoom.room_no",
     )
+
+
+class License(Tracked, Base):
+    """A trade license of one of the group's companies or branches (S, 2026-12-14), with the documents kept with
+    it (establishment card, Ejari, insurance, ISO ...). kind 'card' is a person's card kept on the same list
+    (customs card, PRO card); holder is that person."""
+
+    __tablename__ = "licenses"
+    __table_args__ = (CheckConstraint("kind IN ('license', 'card')", name="ck_licenses_kind"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    ref: Mapped[str] = mapped_column(String(16), unique=True, nullable=False, default=new_ref)
+    name: Mapped[str] = mapped_column(String(150), unique=True, nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False, server_default="license")
+    holder: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
+    position: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    documents: Mapped[list["LicenseDocument"]] = relationship(
+        back_populates="license", cascade="all, delete-orphan", order_by="LicenseDocument.position"
+    )
+
+
+class LicenseDocument(Tracked, Base):
+    """One document of a license (the license itself, establishment card, Ejari ...) with its expiry date.
+    The expiry date changes only with a new copy once a copy is uploaded (renewal)."""
+
+    __tablename__ = "license_documents"
+    __table_args__ = (
+        UniqueConstraint("license_id", "name", name="uq_license_documents_name"),
+        Index("ix_license_documents_expiry", "expiry_date"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    license_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("licenses.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    expiry_date: Mapped[date | None] = mapped_column(Date)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    license: Mapped[License] = relationship(back_populates="documents")
+
+
+class LicenseFile(Base):
+    """A copy of a license document with the expiry date entered with it. The newest is current; older ones are
+    kept (renewals)."""
+
+    __tablename__ = "license_files"
+    __table_args__ = (
+        CheckConstraint("status IN ('uploading', 'ready')", name="ck_license_files_status"),
+        Index("ix_license_files_document", "document_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    document_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("license_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    expiry_date: Mapped[date | None] = mapped_column(Date)
+    storage_key: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    preview_key: Mapped[str | None] = mapped_column(String(200))
+    original_name: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="uploading")
+    uploaded_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+
+
+class LicenseExtraFile(Base):
+    """Up to 3 more documents kept with a copy of a license document (S, 2026-12-14), besides the main copy.
+    Added with the upload or renewal, or later to the current copy; older copies keep theirs."""
+
+    __tablename__ = "license_extra_files"
+    __table_args__ = (
+        CheckConstraint("status IN ('uploading', 'ready')", name="ck_license_extra_files_status"),
+        Index("ix_license_extra_files_file", "file_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    file_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("license_files.id", ondelete="CASCADE"), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    preview_key: Mapped[str | None] = mapped_column(String(200))
+    original_name: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="uploading")
+    uploaded_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class EmployeeIncrement(Base):

@@ -5,9 +5,10 @@ from sqlalchemy.orm import Session
 def test_employee_ticket_history(client: TestClient, as_manager: dict[str, str], emp) -> None:
     t = client.get(f"/api/v1/employees/{emp('SPE166').id}/tickets", headers=as_manager).json()
     assert t["info"]["cycleYears"] == 1 and t["info"]["lastIssued"] == "2025-03-05"
-    assert t["info"]["nextDue"] == "2026-03-05" and t["info"]["overdue"] is True
+    # S, 2026-12-14: always on the joining-date schedule (27 Jan each year), whatever day a ticket was given
+    assert t["info"]["nextDue"] == "2026-01-27" and t["info"]["overdue"] is True
     assert [h["issuedOn"] for h in t["history"]] == ["2025-03-05", "2024-02-12", "2023-02-10"]
-    assert t["history"][0]["scheduled"] == "2025-02-12" and t["history"][0]["early"] is False
+    assert t["history"][0]["scheduled"] == "2025-01-27" and t["history"][0]["early"] is False
     assert t["history"][0]["issuedBy"] == "HR Officer 2"
 
 
@@ -25,11 +26,12 @@ def test_issue_and_edit_ticket(client: TestClient, as_hr: dict[str, str], as_man
         url, json={"issuedOn": "2026-11-20", "destination": "Manila", "note": "Late, approved by GM"}, headers=as_hr
     )
     assert r.status_code == 201, r.text
+    # nearer to the 27 Jan 2027 cycle than to the missed 27 Jan 2026 one: counts as an early 2027 ticket
     assert (
-        r.json()["scheduled"] == "2026-03-05" and r.json()["early"] is False and r.json()["issuedBy"] == "HR Officer 1"
+        r.json()["scheduled"] == "2027-01-27" and r.json()["early"] is True and r.json()["issuedBy"] == "HR Officer 1"
     )
     info = client.get(url, headers=as_hr).json()["info"]
-    assert info["nextDue"] == "2027-11-20" and info["overdue"] is False and info["issuedCount"] == 4
+    assert info["nextDue"] == "2028-01-27" and info["overdue"] is False and info["issuedCount"] == 4
     tid = r.json()["id"]
     edited = client.patch(f"/api/v1/tickets/{tid}", json={"destination": "Cebu", "note": None}, headers=as_hr)
     assert edited.status_code == 200 and edited.json()["destination"] == "Cebu" and edited.json()["note"] == ""
@@ -54,7 +56,8 @@ def test_due_list_and_summary(client: TestClient, as_manager: dict[str, str], db
     assert len(wide) >= len(due)
     s = client.get("/api/v1/tickets/summary", headers=as_manager).json()
     assert s["eligible"] == 20 and s["overdue"] >= 1
-    assert s["issuedThisYear"] == 2 and s["earlyThisYear"] == 2  # SPW009 and SPE156 were given tickets early in 2026
+    # SPE156 was given a ticket early in 2026; SPW009's was on its joining-date cycle (28 Sep)
+    assert s["issuedThisYear"] == 2 and s["earlyThisYear"] == 1
 
 
 def test_ticket_list(client: TestClient, as_manager: dict[str, str], emp, db: Session) -> None:

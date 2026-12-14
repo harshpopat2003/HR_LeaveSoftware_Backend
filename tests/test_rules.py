@@ -125,23 +125,34 @@ def test_validate_leave() -> None:
     assert emergency.ok and not emergency.warnings  # no limit on emergency or other leave
 
 
-def test_ticket_info_from_last_ticket_or_joining() -> None:
+def test_ticket_info_follows_joining_date_schedule() -> None:
+    """S, 2026-12-14: tickets are always due on joining + k x cycle; an early or late ticket covers its own cycle."""
     today = date(2026, 11, 27)
-    info = R.ticket_info(B, [date(2024, 9, 10), date(2025, 11, 3)], today)
-    assert info.next_due == date(2027, 11, 3) and not info.due_soon and info.issued_count == 2
+    a = R.EmpFacts("A", date(2020, 1, 10), True)
+    early = R.ticket_info(a, [date(2025, 11, 1)], today)  # early for the 10 Jan 2026 cycle
+    assert early.next_due == date(2027, 1, 10) and not early.overdue
+    missed = R.ticket_info(a, [date(2024, 12, 1)], today)  # covers 10 Jan 2025; 10 Jan 2026 was missed
+    assert missed.next_due == date(2026, 1, 10) and missed.overdue and missed.due_soon
+    late = R.ticket_info(a, [date(2025, 3, 15)], today)  # two months late for 10 Jan 2025: the schedule stays
+    assert late.next_due == date(2026, 1, 10)
+    b = R.ticket_info(B, [date(2023, 8, 1), date(2025, 6, 1)], today)
+    assert b.next_due == date(2027, 9, 5) and not b.due_soon and b.issued_count == 2
     none_yet = R.ticket_info(R.EmpFacts("A", date(2020, 12, 20), True), [], today)
     assert none_yet.next_due == date(2026, 12, 20) and none_yet.due_soon and not none_yet.overdue
-    late = R.ticket_info(R.EmpFacts("A", date(2020, 1, 1), True), [date(2025, 10, 1)], today)
-    assert late.overdue and late.due_soon
     not_eligible = R.ticket_info(R.EmpFacts("A", date(2020, 1, 1), False), [], today)
     assert not not_eligible.eligible and not_eligible.next_due is None
 
 
+def test_ticket_cycles_never_share_a_cycle() -> None:
+    a = R.EmpFacts("A", date(2020, 1, 10), True)
+    assert R.ticket_cycles(a, [date(2025, 1, 5), date(2025, 2, 1)], 1) == [5, 6]
+
+
 def test_ticket_history_marks_early_tickets() -> None:
-    rows = R.ticket_history(B, [date(2024, 9, 10), date(2025, 11, 3)])
-    assert rows[0].issued_on == date(2025, 11, 3)
-    assert rows[0].scheduled == date(2026, 9, 10) and rows[0].early and rows[0].months_early == 10
-    assert rows[1].scheduled is None  # first ticket on record for long-serving staff
+    rows = R.ticket_history(B, [date(2023, 8, 1), date(2025, 6, 1)])
+    assert rows[0].issued_on == date(2025, 6, 1)
+    assert rows[0].scheduled == date(2025, 9, 5) and rows[0].early and rows[0].months_early == 3
+    assert rows[1].scheduled == date(2023, 9, 5) and rows[1].early
     on_time = R.ticket_history(R.EmpFacts("A", date(2024, 1, 10), True), [date(2025, 1, 12)])
     assert on_time[0].scheduled == date(2025, 1, 10) and not on_time[0].early
 
@@ -185,7 +196,7 @@ def test_category_c_works_like_b() -> None:
     c = R.EmpFacts("C", date(2020, 1, 10), ticket_eligible=True)
     b = R.EmpFacts("B", date(2020, 1, 10), ticket_eligible=True)
     today = date(2026, 11, 27)
-    assert R.ticket_info(c, [date(2025, 3, 1)], today).next_due == date(2027, 3, 1)
+    assert R.ticket_info(c, [date(2025, 3, 1)], today).next_due == date(2028, 1, 10)  # covers the Jan 2026 cycle
     assert R.annual_period(c, today) == R.annual_period(b, today)
     assert R.annual_entitlement(c, R.annual_period(c, today), today) == 60
     assert R.CATEGORY_LABEL["C"] == "House help"

@@ -208,3 +208,4 @@ ASSET_CONDITIONS: dict[str, bool] = {
 }
 UNATTACHED_HOURS = 24  # a hand-over photo not used by a hand-over within this time is thrown away
 INCREMENT_MAX_FILES = 3  # documents per salary increment (S, 2026-12-14)
+LICENSE_MAX_EXTRAS = 3  # more documents kept with a license copy, besides the main copy (S, 2026-12-14)

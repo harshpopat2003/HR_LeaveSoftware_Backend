@@ -7,6 +7,7 @@ Values that HR can change live in RulesConfig and are saved in the rule_sets tab
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
@@ -300,19 +301,50 @@ class TicketInfo:
     issued_count: int
 
 
+def ticket_cycles(emp: EmpFacts, issued: list[date], cycle: int) -> list[int]:
+    """Which cycle each ticket (sorted by date) belongs to (S, 2026-12-14): cycles always count from the joining
+    date (cycle k is due on joining + k x cycle years). A ticket belongs to the cycle whose due date is nearest,
+    so an early or late ticket covers its own cycle and the next one stays on the joining-date schedule.
+    Two tickets never share a cycle: when they would, the one that moves the shorter distance moves."""
+
+    def due(k: int) -> date:
+        return add_years(emp.joining_date, k * cycle)
+
+    def gap(d: date, k: int) -> int:
+        return abs((d - due(k)).days)
+
+    dates = sorted(issued)
+    out: list[int] = []
+    for i, d in enumerate(dates):
+        k = max(1, math.floor((d - emp.joining_date).days / (365.25 * cycle) + 0.5))
+        if out and k <= out[-1]:
+            prev = out[-1]
+            floor_prev = out[-2] if len(out) > 1 else 0
+            up = gap(d, prev + 1) - gap(d, k)  # this ticket takes the next cycle
+            down = gap(dates[i - 1], prev - 1) - gap(dates[i - 1], prev) if prev - 1 > floor_prev else None
+            if down is not None and down < up:
+                out[-1], k = prev - 1, prev  # the earlier ticket covered the cycle before
+            else:
+                k = prev + 1
+        out.append(k)
+    return out
+
+
 def ticket_info(emp: EmpFacts, issued: list[date], today: date, rules: RulesConfig = DEFAULT_RULES) -> TicketInfo:
-    """Next ticket: counts from the last ticket actually issued (an early ticket moves the next one later),
-    or from the joining date if none was issued yet (then: the next anniversary of joining)."""
+    """Next ticket (S, 2026-12-14): always on the joining-date schedule (joining + k x cycle years). The next due
+    is the cycle after the last ticket's cycle; with no ticket on record, the next anniversary of the cycle."""
     cycle = rules.ticketCycleYears.for_category(emp.category)
     last = max(issued) if issued else None
     if not emp.ticket_eligible:
         return TicketInfo(False, cycle, None, False, False, last, len(issued))
-    if last:
-        due = add_years(last, cycle)
+    if issued:
+        due = add_years(emp.joining_date, (ticket_cycles(emp, issued, cycle)[-1] + 1) * cycle)
     else:
+        k = 1
         due = add_years(emp.joining_date, cycle)
         while due < today:
-            due = add_years(due, cycle)
+            k += 1
+            due = add_years(emp.joining_date, k * cycle)
     overdue = due < today
     due_soon = overdue or (due - today).days <= rules.ticketDueWarningDays
     return TicketInfo(True, cycle, due, due_soon, overdue, last, len(issued))
@@ -327,18 +359,14 @@ class TicketHistoryRow:
 
 
 def ticket_history(emp: EmpFacts, issued: list[date], rules: RulesConfig = DEFAULT_RULES) -> list[TicketHistoryRow]:
-    """Each issued ticket (newest first) with the date it was scheduled for and whether it was given early.
-    For long-serving staff the first ticket on record is not their first ever, so it has no scheduled date."""
+    """Each issued ticket (newest first) with the due date of its cycle (from the joining date) and whether it
+    was given early (a month or more before)."""
     cycle = rules.ticketCycleYears.for_category(emp.category)
     out: list[TicketHistoryRow] = []
-    anchor = emp.joining_date
-    for i, d in enumerate(sorted(issued)):
-        scheduled: date | None = add_years(anchor, cycle)
-        if i == 0 and scheduled is not None and d > add_years(scheduled, 1):
-            scheduled = None
-        months_early = round((scheduled - d).days / 30.44) if scheduled and d < scheduled else 0
+    for d, k in zip(sorted(issued), ticket_cycles(emp, issued, cycle), strict=True):
+        scheduled = add_years(emp.joining_date, k * cycle)
+        months_early = round((scheduled - d).days / 30.44) if d < scheduled else 0
         out.append(TicketHistoryRow(d, scheduled, months_early >= 1, months_early))
-        anchor = d
     return list(reversed(out))
 
 
@@ -408,6 +436,18 @@ def tenancy_status(end: date | None, today: date) -> tuple[int | None, str]:
         return None, "none"
     left = (end - today).days
     return left, "expired" if left < 0 else "soon" if left <= TENANCY_WARN_DAYS else "ok"
+
+
+LICENSE_WARN_DAYS = 60  # a trade license document shows "renew soon" this many days before it expires
+LICENSE_KINDS = ("license", "card")  # card: a person's card kept with the licenses (customs card, PRO card)
+
+
+def license_status(expiry: date | None, today: date) -> tuple[int | None, str]:
+    """Days left on a trade license document and its level: none (no expiry date), expired, soon or ok."""
+    if expiry is None:
+        return None, "none"
+    left = (expiry - today).days
+    return left, "expired" if left < 0 else "soon" if left <= LICENSE_WARN_DAYS else "ok"
 
 
 # Leave approval (S, 2026-12-11): each department approves a leave. Who approves is set per login on the Users

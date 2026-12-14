@@ -485,7 +485,7 @@ def update_asset(
             k = d.get("expiry_field")
             if k and a.details.get(k) and str(body.details.get(k, a.details[k]) or "") != str(a.details[k]):
                 raise invalid(
-                    f"Renew the {d['label']} under Documents to change this date, with the new scan.", {"field": k}
+                    f"Renew or update the {d['label']} under Documents to change this date.", {"field": k}
                 )
         kept = {k: v for k, v in a.details.items() if k not in {f["key"] for f in c.fields}}  # fields removed since
         a.details = {**kept, **_clean_details(c, body.details)}
@@ -721,6 +721,17 @@ def finish_asset_file(
     except Exception:
         db.commit()  # a bad upload is removed
         raise
+    db.commit()
+    return asset_files.outs(db, [f])[0]
+
+
+@router.patch("/asset-files/{file_id}", response_model=S.AssetFileOut)
+def update_asset_document(
+    file_id: int, body: S.AssetFileDetailsIn, p: Principal = Depends(current_principal), db: Session = Depends(get_db)
+) -> S.AssetFileOut:
+    """Corrects the number, dates or note of a document's current copy, without a new file."""
+    f, a = asset_files.get(db, file_id)
+    asset_files.update_details(db, p, f, a, body)
     db.commit()
     return asset_files.outs(db, [f])[0]
 

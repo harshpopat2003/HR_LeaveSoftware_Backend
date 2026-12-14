@@ -67,6 +67,8 @@ AREAS = {
     "stored_file": "Documents",
     "file_type": "Documents",
     "app_setting": "Documents",
+    "license": "Trade licenses",
+    "license_document": "Trade licenses",
 }
 
 

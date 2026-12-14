@@ -116,7 +116,7 @@ def test_search_returns_hr_view(client: TestClient, as_manager: dict[str, str]) 
     h = hits[0]
     assert h["department"] == "Production" and h["annualRemaining"] == 14.0
     assert h["lastLeave"]["leaveType"] == "annual" and h["lastLeave"]["days"] == 60
-    assert h["ticket"]["nextDue"] == "2027-11-03"
+    assert h["ticket"]["nextDue"] == "2027-09-05"
     by_name = client.get("/api/v1/employees/search?q=srini", headers=as_manager).json()
     assert {h["empNo"] for h in by_name} == {"SPE156", "SPW008"}
     typo = client.get("/api/v1/employees/search?q=srinivasan palanipilai", headers=as_manager).json()
@@ -139,7 +139,7 @@ def test_summary_balances_and_stats(client: TestClient, as_manager: dict[str, st
         "periodStart": "2025-09-05",
         "periodEnd": "2027-09-04",
     }
-    assert s["ticket"]["nextDue"] == "2027-11-03" and s["nextLeavePlan"] == "2027-10-20"
+    assert s["ticket"]["nextDue"] == "2027-09-05" and s["nextLeavePlan"] == "2027-10-20"
     assert client.get(f"/api/v1/employees/{eid}/balances", headers=as_manager).json()[0] == annual
     st = client.get(f"/api/v1/employees/{eid}/stats", headers=as_manager).json()
     assert st["byYear"][0]["year"] == 2011 and st["byYear"][-1]["year"] == 2026

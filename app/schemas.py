@@ -1434,6 +1434,7 @@ class AssetFileOut(Camel):
     doc_number: str = ""
     start_date: date | None = None
     expiry_date: date | None = None
+    note: str = ""
 
 
 class AssetFileStartIn(CamelIn):
@@ -1447,6 +1448,19 @@ class AssetFileStartIn(CamelIn):
     doc_number: str = Field("", max_length=60)
     start_date: date | None = None
     expiry_date: date | None = None
+    note: str = Field("", max_length=2000)
+    # a document that already has a copy (S, 2026-12-14): "renew" = new copy with a later expiry date;
+    # "replace" = update: a corrected copy, the dates may stay or be corrected
+    mode: Literal["renew", "replace"] = "renew"
+
+
+class AssetFileDetailsIn(CamelIn):
+    """Corrects the details of the current copy of a document without a new file (S, 2026-12-14)."""
+
+    doc_number: str | None = Field(None, max_length=60)
+    start_date: date | None = None
+    expiry_date: date | None = None
+    note: str | None = Field(None, max_length=2000)
 
 
 class AssetFileStartOut(Camel):
@@ -1892,3 +1906,123 @@ class IncrementList(Camel):
     increments: list[IncrementOut]
     can_manage: bool
     max_files: int
+
+
+# ---------------------------------------------------------------- trade licenses (S, 2026-12-14)
+LicenseKind = Literal["license", "card"]
+
+
+class LicenseExtraOut(Camel):
+    id: int
+    original_name: str
+    content_type: str
+    size_bytes: int
+    url: str  # opens it (5 minutes)
+    preview_url: str | None
+    uploaded_by: str | None
+    uploaded_at: datetime
+
+
+class LicenseFileOut(Camel):
+    id: int
+    is_current: bool
+    expiry_date: date | None
+    note: str  # entered with the upload or renewal
+    original_name: str
+    content_type: str
+    size_bytes: int
+    url: str  # opens it (5 minutes)
+    preview_url: str | None
+    uploaded_by: str | None
+    uploaded_at: datetime
+    extras: list[LicenseExtraOut]  # up to 3 more documents kept with this copy
+    extras_left: int  # how many more can be added (0 for an older copy)
+
+
+class LicenseDocumentOut(Camel):
+    id: int
+    name: str
+    expiry_date: date | None
+    days_left: int | None
+    level: str  # none | expired | soon | ok
+    note: str
+    position: int
+    missing: bool  # no copy uploaded yet: every document needs one (S, 2026-12-14)
+    current: LicenseFileOut | None
+    older: list[LicenseFileOut]
+
+
+class LicenseOut(Camel):
+    id: int
+    ref: str
+    name: str
+    kind: LicenseKind
+    holder: str
+    note: str
+    position: int
+    documents: list[LicenseDocumentOut]
+    attention: int  # documents expired or expiring within the warning days
+
+
+class LicenseList(Camel):
+    licenses: list[LicenseOut]
+    can_manage: bool
+    warn_days: int
+    attention: int
+    missing: int  # documents with no copy uploaded yet
+    max_extras: int
+
+
+class LicenseIn(CamelIn):
+    name: str = Field(min_length=1, max_length=150)
+    kind: LicenseKind = "license"
+    holder: str = Field("", max_length=150)
+    note: str = Field("", max_length=2000)
+
+
+class LicensePatch(CamelIn):
+    name: str | None = Field(None, min_length=1, max_length=150)
+    holder: str | None = Field(None, max_length=150)
+    note: str | None = Field(None, max_length=2000)
+    position: int | None = None
+
+
+class LicenseDocumentIn(CamelIn):
+    name: str = Field(min_length=1, max_length=150)
+    expiry_date: date | None = None
+    note: str = Field("", max_length=2000)
+
+
+class LicenseDocumentPatch(CamelIn):
+    name: str | None = Field(None, min_length=1, max_length=150)
+    expiry_date: date | None = None
+    note: str | None = Field(None, max_length=2000)
+    position: int | None = None
+
+
+class LicenseFileStartIn(CamelIn):
+    file_name: str = Field("", max_length=255)
+    content_type: str = Field(min_length=1, max_length=100)
+    size: int = Field(gt=0)
+    preview_size: int | None = Field(None, gt=0)
+    expiry_date: date | None = None
+    note: str = Field("", max_length=2000)
+
+
+class LicenseExtraStartIn(CamelIn):
+    file_name: str = Field("", max_length=255)
+    content_type: str = Field(min_length=1, max_length=100)
+    size: int = Field(gt=0)
+    preview_size: int | None = Field(None, gt=0)
+
+
+class LicenseExtraStartOut(Camel):
+    id: int
+    upload: "UploadTargetOut"
+    preview_upload: "UploadTargetOut | None"
+
+
+class LicenseFileStartOut(Camel):
+    file: LicenseFileOut
+    upload: "UploadTargetOut"
+    preview_upload: "UploadTargetOut | None"

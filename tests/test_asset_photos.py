@@ -154,7 +154,22 @@ def test_car_documents_renewed_with_date_and_scan(
     r = client.patch(
         f"{API}/assets/{car['id']}", json={"details": asset["details"] | {"mulkiyaExpiry": "2030-01-01"}}, headers=as_hr
     )
-    assert r.status_code == 422 and "Renew the Mulkiya" in r.json()["error"]["message"]
+    assert r.status_code == 422 and "Renew or update the Mulkiya" in r.json()["error"]["message"]
+    # S, 2026-12-14: update = a corrected copy that keeps the dates, or the details corrected without a file
+    third = photo(client, as_manager, car["id"], "mulkiya", "document", PDF, mode="replace", note="clearer scan")
+    docs = client.get(f"{API}/assets/{car['id']}/documents", headers=as_manager).json()
+    m = next(d for d in docs if d["key"] == "mulkiya")
+    assert m["current"]["id"] == third and m["current"]["expiryDate"] == "2028-03-01"
+    assert m["current"]["note"] == "clearer scan" and len(m["older"]) == 2
+    r = client.patch(
+        f"{API}/asset-files/{third}", json={"expiryDate": "2028-02-01", "note": "date was wrong"}, headers=as_manager
+    )
+    assert r.status_code == 200 and r.json()["expiryDate"] == "2028-02-01" and r.json()["note"] == "date was wrong"
+    asset = client.get(f"{API}/assets/{car['id']}", headers=as_hr).json()
+    assert asset["details"]["mulkiyaExpiry"] == "2028-02-01"
+    assert client.patch(f"{API}/asset-files/{second}", json={"note": "x"}, headers=as_manager).status_code == 422
+    # the first copy is uploaded with the date it has, even an earlier or past one
+    photo(client, as_manager, car["id"], "insurance", "document", PDF, expiryDate="2026-01-01", note="old policy")
     # an employee login cannot renew
     emp("SPW004")
     seed_employee_login(db, "spw004", "Secret-123")
