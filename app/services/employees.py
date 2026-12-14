@@ -10,7 +10,16 @@ from app import schemas as S
 from app.clock import today
 from app.deps import PageParams, Principal, ensure_company
 from app.errors import conflict, invalid, not_found
-from app.models import Accommodation, AccommodationRoom, Company, Department, Employee, EmployeeDocument, User
+from app.models import (
+    Accommodation,
+    AccommodationRoom,
+    Company,
+    Department,
+    Employee,
+    EmployeeDocument,
+    EmployeeIncrement,
+    User,
+)
 from app.rules import leave_rules as R
 from app.services import audit, facts, present
 from app.services.rules import RulesCache
@@ -93,6 +102,14 @@ def _check_dates(joining: date, leaving: date | None, status: str) -> None:
         raise invalid("Enter the leaving date for an employee who has left.", {"field": "leavingDate"})
 
 
+def has_increments(db: Session, employee_id: int) -> bool:
+    """Once an increment is recorded (with its documents), the last increment date follows the increments."""
+    q = select(EmployeeIncrement.id).where(
+        EmployeeIncrement.employee_id == employee_id, EmployeeIncrement.status == "ready"
+    )
+    return db.scalar(q.limit(1)) is not None
+
+
 def _check_increment(joining: date, increment: date | None) -> None:
     if increment is not None and increment < joining:
         raise invalid("The last increment date is before the joining date.", {"field": "lastIncrementDate"})
@@ -165,6 +182,11 @@ def update(db: Session, p: Principal, e: Employee, body: S.EmployeePatch) -> Emp
     _check_increment(
         changes.get("joining_date", e.joining_date), changes.get("last_increment_date", e.last_increment_date)
     )
+    if changes.get("last_increment_date", e.last_increment_date) != e.last_increment_date and has_increments(db, e.id):
+        raise invalid(
+            "The last increment date comes from the increments recorded on the employee page.",
+            {"field": "lastIncrementDate"},
+        )
     if "accommodation_id" in changes or "accommodation_room_id" in changes:
         acc = changes.get("accommodation_id", e.accommodation_id)
         room = changes.get("accommodation_room_id", e.accommodation_room_id)
