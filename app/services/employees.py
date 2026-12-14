@@ -115,7 +115,7 @@ def _check_increment(joining: date, increment: date | None) -> None:
         raise invalid("The last increment date is before the joining date.", {"field": "lastIncrementDate"})
 
 
-def _check_accommodation(db: Session, acc_id: int | None, room_id: int | None) -> int | None:
+def check_accommodation(db: Session, acc_id: int | None, room_id: int | None) -> int | None:
     """The room must be in the chosen accommodation. Returns the accommodation id (taken from the room when only
     the room is given)."""
     if room_id is not None:
@@ -140,7 +140,7 @@ def create(db: Session, p: Principal, body: S.EmployeeCreate) -> Employee:
     if len(types) != len(set(types)):
         raise invalid("Each document type can be given once.", {"field": "documents"})
     data = body.model_dump(exclude={"documents"})
-    data["accommodation_id"] = _check_accommodation(db, body.accommodation_id, body.accommodation_room_id)
+    data["accommodation_id"] = check_accommodation(db, body.accommodation_id, body.accommodation_room_id)
     if data["leave_salary_eligible"] is None:
         data["leave_salary_eligible"] = R.leave_salary_by_default(body.emp_no, body.nationality, body.division)
     e = Employee(**data, created_by=p.id, updated_by=p.id)
@@ -192,7 +192,7 @@ def update(db: Session, p: Principal, e: Employee, body: S.EmployeePatch) -> Emp
         room = changes.get("accommodation_room_id", e.accommodation_room_id)
         if "accommodation_id" in changes and "accommodation_room_id" not in changes and acc != e.accommodation_id:
             room = None  # moved to another accommodation: the old room no longer applies
-        changes["accommodation_id"] = _check_accommodation(db, acc, room)
+        changes["accommodation_id"] = check_accommodation(db, acc, room)
         changes["accommodation_room_id"] = room
     for k, v in changes.items():
         setattr(e, k, v)

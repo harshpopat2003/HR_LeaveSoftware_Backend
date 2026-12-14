@@ -19,7 +19,7 @@ from app import schemas as S
 from app.deps import Principal, ensure_company
 from app.errors import conflict, invalid, not_found
 from app.models import Cancellation, Employee, VisitVisa
-from app.services import audit, files
+from app.services import accommodation, audit, files
 from app.services import employees as emp_svc
 
 PREFIX = {"A": "SPE", "B": "SPW", "C": "SPP"}
@@ -53,6 +53,10 @@ def remaining_days(v: VisitVisa, today: date) -> int | None:
 def visit_out(v: VisitVisa, today: date) -> S.VisitVisaOut:
     out = S.VisitVisaOut.model_validate(v)
     out.remaining_days = remaining_days(v, today) if v.stage == "open" else None
+    if v.stage == "open":
+        out.place = accommodation.place_brief(v.accommodation, v.accommodation_room, today)
+    else:
+        out.accommodation_id = out.accommodation_room_id = None
     if v.employee_id:
         sess = object_session(v)
         e = sess.get(Employee, v.employee_id) if sess else None
@@ -95,7 +99,9 @@ def _check_open(v: VisitVisa) -> None:
 def create_visit(db: Session, p: Principal, body: S.VisitVisaIn) -> VisitVisa:
     code = body.code.upper() or next_visit_code(db)
     _check_code(db, code)
-    v = VisitVisa(**body.model_dump(exclude={"code"}), code=code, created_by=p.id, updated_by=p.id)
+    data = body.model_dump(exclude={"code"})
+    data["accommodation_id"] = emp_svc.check_accommodation(db, body.accommodation_id, body.accommodation_room_id)
+    v = VisitVisa(**data, code=code, created_by=p.id, updated_by=p.id)
     db.add(v)
     db.flush()
     audit.record(db, p.id, "create", "visit_visa", v.id, after=audit.snap(v))
@@ -106,7 +112,9 @@ def update_visit(db: Session, p: Principal, v: VisitVisa, body: S.VisitVisaIn) -
     before = audit.snap(v)
     code = body.code.upper() or v.code
     _check_code(db, code, exclude=v.id)
-    for k, val in body.model_dump(exclude={"code"}).items():
+    data = body.model_dump(exclude={"code"})
+    data["accommodation_id"] = emp_svc.check_accommodation(db, body.accommodation_id, body.accommodation_room_id)
+    for k, val in data.items():
         setattr(v, k, val)
     v.code = code
     v.updated_by = p.id
@@ -139,6 +147,10 @@ def convert(db: Session, p: Principal, v: VisitVisa, body: S.EmployeeCreate) -> 
     from the visit visa details."""
     _check_open(v)
     e = emp_svc.create(db, p, body)
+    if e.accommodation_id is None and v.accommodation_id is not None:
+        # where the person stays moves to the employee (S, 2026-12-14), unless the form placed them elsewhere
+        e.accommodation_id, e.accommodation_room_id = v.accommodation_id, v.accommodation_room_id
+    v.accommodation_id = v.accommodation_room_id = None
     v.stage, v.employee_id, v.updated_by = "converted", e.id, p.id
     files.move_to_employee(db, v.id, e.id)
     db.flush()
@@ -172,6 +184,7 @@ def cancel_visit(db: Session, p: Principal, v: VisitVisa, body: S.CancelVisitVis
     )
     db.add(c)
     v.stage, v.updated_by = "cancelled", p.id
+    v.accommodation_id = v.accommodation_room_id = None
     db.flush()
     audit.record(db, p.id, "cancel", "visit_visa", v.id, after={"cancellation_id": c.id})
     return c

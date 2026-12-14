@@ -44,7 +44,8 @@ def test_upload_and_renew_contract(client: TestClient, as_hr, as_manager) -> Non
         headers=as_hr,
     ).json()
     camp = client.post(f"{API}/accommodations", json={"kind": "company", "name": "Camp"}, headers=as_hr).json()
-    assert contract(client, as_hr, camp["id"], tenancyEnd="2027-01-01").status_code == 422
+    # S, 2026-12-14: rented company accommodation has a contract too
+    assert contract(client, as_hr, camp["id"], tenancyEnd="2027-01-01").status_code == 200
     assert contract(client, as_manager, flat["id"], tenancyEnd="2027-01-01").status_code == 403  # view only
     r = contract(client, as_hr, flat["id"], tenancyEnd="2027-06-30", contractNo="TC-1")
     assert r.status_code == 200, r.text

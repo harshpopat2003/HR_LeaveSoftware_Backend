@@ -428,6 +428,8 @@ def leave_salary_by_default(emp_no: str, nationality: str, division: str) -> boo
 
 # ---------------------------------------------------------------- accommodation tenancy (S, 2026-12-11)
 TENANCY_WARN_DAYS = 60  # an outside accommodation's tenancy contract shows "renew soon" this many days before it ends
+# Where accommodation is (S, 2026-12-14: the page is divided by emirate)
+EMIRATES = ("Abu Dhabi", "Dubai", "Sharjah", "Ajman", "Umm Al Quwain", "Ras Al Khaimah", "Fujairah")
 
 
 def tenancy_status(end: date | None, today: date) -> tuple[int | None, str]:

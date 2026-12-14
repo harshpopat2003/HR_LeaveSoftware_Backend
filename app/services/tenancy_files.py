@@ -66,8 +66,8 @@ def has_contract(db: Session, acc_id: int) -> bool:
 
 
 def start(db: Session, p: Principal, a: Accommodation, body: S.TenancyStartIn) -> S.TenancyStartOut:
-    if a.kind != "outside":
-        raise invalid("Only outside accommodation has a tenancy contract.")
+    # S, 2026-12-14: rented company accommodation (labour flats, the Sabin Sign villa) has a contract too; a place
+    # the company owns (Accommodation 100) simply has none
     if body.content_type not in F.CONTENT_TYPES:
         raise invalid(f"Upload a {F.ACCEPT_LABEL} file.", {"field": "contentType"})
     if body.size > F.MAX_BYTES:

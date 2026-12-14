@@ -837,6 +837,9 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         "status and branch "
         "of existing employees (keeps all other data)",
     )
+    ap.add_argument(
+        "--accommodation", type=Path, help="JSON file with who lives where (import/build_accommodation.py), rerunnable"
+    )
     ap.add_argument("--assets", type=Path, help="JSON file with assets from the old asset list (build_assets_data.py)")
     ap.add_argument("--home-bank", type=Path, help="JSON file with home country bank details (build_home_bank_data.py)")
     ap.add_argument("--bank", type=Path, help="JSON file with bank details of employees (build_bank_data.py)")
@@ -887,6 +890,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
             from app.services import licenses as license_svc
 
             licenses_added = license_svc.load(db, json.loads(args.licenses.read_text(encoding="utf-8")))
+        acc = None
+        if args.accommodation:
+            from app.services import accommodation as acc_svc
+
+            acc = acc_svc.load(db, json.loads(args.accommodation.read_text(encoding="utf-8")))
         extra = None
         if args.add_leave_salary:
             extra = add_leave_salary(db, json.loads(args.add_leave_salary.read_text(encoding="utf-8")))
@@ -896,6 +904,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print("Demo logins: admin, manager, hr1, hr2 (password demo123).")  # noqa: T201
     elif generated:
         print(f"Admin login created. Username: admin  Password: {generated}  (shown once, change it after signing in)")  # noqa: T201
+    if acc is not None:
+        placed = f"{acc['places']} new places, {acc['people']} people placed"
+        print(f"Accommodation: {placed}, {acc['others']} names not in the app.")  # noqa: T201
+        if acc["not_found"]:
+            print(f"Kept as names (not an active employee or open visit visa): {', '.join(acc['not_found'])}")  # noqa: T201
     if licenses_added is not None:
         print(f"Loaded {licenses_added} trade licenses." if licenses_added else "Not loaded: licenses already exist.")  # noqa: T201
     if head is not None:

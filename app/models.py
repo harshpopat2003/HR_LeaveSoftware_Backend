@@ -563,6 +563,16 @@ class VisitVisa(Tracked, Base):
     # The paper "Employee Detail Form" filled when the person joins (null = not filled yet). Copied to the
     # employee when they are made an employee.
     joining_form: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # where the person stays before joining (S, 2026-12-14, accommodation sheet); moves to the employee on convert
+    accommodation_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("accommodations.id", ondelete="SET NULL", name="fk_visit_visas_accommodation")
+    )
+    accommodation_room_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("accommodation_rooms.id", ondelete="SET NULL", name="fk_visit_visas_accommodation_room"),
+    )
+    accommodation: Mapped["Accommodation | None"] = relationship(lazy="joined")
+    accommodation_room: Mapped["AccommodationRoom | None"] = relationship(lazy="joined")
 
 
 class Cancellation(Tracked, Base):
@@ -755,7 +765,10 @@ class Accommodation(Tracked, Base):
     "outside": an outside flat or villa with its address, contact number and tenancy contract (end date to renew)."""
 
     __tablename__ = "accommodations"
-    __table_args__ = (CheckConstraint(_in("kind", ACCOMMODATION_KINDS), name="ck_accommodations_kind"),)
+    __table_args__ = (
+        CheckConstraint(_in("kind", ACCOMMODATION_KINDS), name="ck_accommodations_kind"),
+        CheckConstraint("beds IS NULL OR beds > 0", name="ck_accommodations_beds"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     kind: Mapped[str] = mapped_column(String(10), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)  # e.g. "Sajja labour camp", "Al Nahda flat"
@@ -770,6 +783,12 @@ class Accommodation(Tracked, Base):
     tenancy_start: Mapped[date | None] = mapped_column(Date)
     tenancy_end: Mapped[date | None] = mapped_column(Date)
     notes: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    # beds of a place kept without rooms (an outside flat); a place with rooms counts its rooms' beds
+    beds: Mapped[int | None] = mapped_column(Integer)
+    # S, 2026-12-14: the landlord (cheque name) and the place's in-charge are fields, not notes
+    landlord: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
+    in_charge: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    in_charge_phone: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
     rooms: Mapped[list["AccommodationRoom"]] = relationship(
         back_populates="accommodation",
         lazy="selectin",
@@ -944,7 +963,23 @@ class AccommodationRoom(Tracked, Base):
     )
     room_no: Mapped[str] = mapped_column(String(30), nullable=False)
     beds: Mapped[int | None] = mapped_column(Integer)  # S will give the beds per room later
+    in_charge: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")  # room in-charge
+    in_charge_phone: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")  # WhatsApp
     accommodation: Mapped[Accommodation] = relationship(back_populates="rooms")
+
+
+class AccommodationOther(Tracked, Base):
+    """Someone living in an accommodation who is not in the app (S, 2026-12-14: guests, GAMA staff, people not
+    on the HR master), kept by name so the bed counts are right."""
+
+    __tablename__ = "accommodation_others"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    accommodation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("accommodations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    room_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("accommodation_rooms.id", ondelete="SET NULL"))
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    note: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
 
 
 # ---------------------------------------------------------------- uploaded documents (S, 2026-12-12)

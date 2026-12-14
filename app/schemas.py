@@ -1104,6 +1104,8 @@ class VisitVisaIn(CamelIn):
     joining_date: date | None = None
     family: str = Field("", max_length=20)
     comments: str = Field("", max_length=2000)
+    accommodation_id: int | None = None
+    accommodation_room_id: int | None = None
 
 
 class JoiningForm(CamelIn):
@@ -1162,6 +1164,9 @@ class VisitVisaOut(Camel):
     employee_ref: str | None = None
     joining_form: JoiningForm | None = None
     remaining_days: int | None = None
+    accommodation_id: int | None = None
+    accommodation_room_id: int | None = None
+    place: "AccommodationBrief | None" = None  # where the person stays (open visas)
 
 
 class CancelVisitVisaIn(CamelIn):
@@ -1567,6 +1572,10 @@ class AccommodationIn(CamelIn):
     tenancy_start: date | None = None
     tenancy_end: date | None = None
     notes: str = Field("", max_length=2000)
+    beds: int | None = Field(None, ge=1, le=200)  # a place kept without rooms (outside flat)
+    landlord: str = Field("", max_length=200)
+    in_charge: str = Field("", max_length=120)
+    in_charge_phone: str = Field("", max_length=40)
 
 
 class AccommodationPatch(CamelIn):
@@ -1582,16 +1591,24 @@ class AccommodationPatch(CamelIn):
     tenancy_start: date | None = None
     tenancy_end: date | None = None
     notes: str | None = Field(None, max_length=2000)
+    beds: int | None = Field(None, ge=1, le=200)
+    landlord: str | None = Field(None, max_length=200)
+    in_charge: str | None = Field(None, max_length=120)
+    in_charge_phone: str | None = Field(None, max_length=40)
 
 
 class RoomIn(CamelIn):
     room_no: str = Field(min_length=1, max_length=30)
     beds: int | None = Field(None, ge=1, le=50)
+    in_charge: str = Field("", max_length=120)
+    in_charge_phone: str = Field("", max_length=40)
 
 
 class RoomPatch(CamelIn):
     room_no: str | None = Field(None, min_length=1, max_length=30)
     beds: int | None = Field(None, ge=1, le=50)
+    in_charge: str | None = Field(None, max_length=120)
+    in_charge_phone: str | None = Field(None, max_length=40)
 
 
 class RoomOut(Camel):
@@ -1599,15 +1616,28 @@ class RoomOut(Camel):
     room_no: str
     beds: int | None
     occupants: int
+    in_charge: str = ""
+    in_charge_phone: str = ""
 
 
 class OccupantOut(Camel):
+    """Someone living in an accommodation: an employee, a visit visa person (SPV code) or someone not in the
+    app, kept by name (kind "other": no page to open, emp_no empty)."""
+
+    kind: Literal["employee", "visit_visa", "other"] = "employee"
     id: int
-    ref: str  # random code for page addresses (no counting numbers in the address)
+    ref: str  # random code for page addresses (no counting numbers in the address); empty for "other"
     emp_no: str
     name: str
     room_id: int | None
     room_no: str
+    note: str = ""
+
+
+class OtherOccupantIn(CamelIn):
+    name: str = Field(min_length=1, max_length=120)
+    room_id: int | None = None
+    note: str = Field("", max_length=200)
 
 
 class TenancyFileOut(Camel):
@@ -1659,11 +1689,19 @@ class AccommodationOut(Camel):
     tenancy_days_left: int | None  # worked out on the server
     tenancy_level: Literal["none", "expired", "soon", "ok"]
     notes: str
+    landlord: str
+    in_charge: str
+    in_charge_phone: str
     rooms: list[RoomOut]
-    beds: int | None  # all rooms' beds, None while any room's beds are not given
-    occupants: list[OccupantOut]
+    beds: int | None  # all rooms' beds (None while any room's beds are not given), or the place's own beds
+    place_beds: int | None  # beds kept on the place itself (a place without rooms)
+    occupants: list[OccupantOut]  # employees, visit visa people and others, all counted
     contract: TenancyFileOut | None = None  # the current tenancy contract (outside accommodation)
     older_contracts: list[TenancyFileOut] = []
+
+
+class AccommodationOptions(Camel):
+    cities: list[str]  # the emirates, in the order the page shows them
 
 
 class AccommodationBrief(Camel):
@@ -1687,6 +1725,7 @@ EmployeeOut.model_rebuild()
 UserOut.model_rebuild()
 SelfOverview.model_rebuild()
 SelfAssetOut.model_rebuild()
+VisitVisaOut.model_rebuild()
 
 
 # ---------------------------------------------------------------- uploaded documents (S, 2026-12-12)
