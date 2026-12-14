@@ -56,6 +56,7 @@ def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = Tr
     docs = sorted(e.documents, key=lambda d: order.get(d.doc_type, 9))
     return S.EmployeeOut(
         id=e.id,
+        ref=e.ref,
         emp_no=e.emp_no,
         first_name=e.first_name,
         last_name=e.last_name,
@@ -139,7 +140,9 @@ def leave_out(lv: LeaveRequest, my_steps: list[str] | None = None, my_parts: lis
     e = lv.employee
     return S.LeaveOut(
         id=lv.id,
+        ref=lv.ref,
         employee_id=e.id,
+        employee_ref=e.ref,
         emp_no=e.emp_no,
         employee_name=e.full_name,
         company=company_ref(e.company),
@@ -322,7 +325,7 @@ def user_out(u: User) -> S.UserOut:
         companies=[company_ref(c) for c in u.companies],
         all_companies=not u.companies,
         created_at=u.created_at,
-        employee=S.PersonRef(id=u.employee.id, emp_no=u.employee.emp_no, name=u.employee.full_name)
+        employee=S.PersonRef(id=u.employee.id, ref=u.employee.ref, emp_no=u.employee.emp_no, name=u.employee.full_name)
         if u.employee
         else None,
         leave_approval=u.leave_approval,

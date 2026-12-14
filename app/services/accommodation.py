@@ -53,7 +53,7 @@ def out(a: Accommodation, people: list[Employee], today: date) -> S.Accommodatio
         beds=sum(b for b in beds if b) if beds and all(beds) else None,
         occupants=[
             S.OccupantOut(
-                id=e.id, emp_no=e.emp_no, name=e.full_name, room_id=e.accommodation_room_id,
+                id=e.id, ref=e.ref, emp_no=e.emp_no, name=e.full_name, room_id=e.accommodation_room_id,
                 room_no=rooms[e.accommodation_room_id].room_no if e.accommodation_room_id in rooms else "",
             )
             for e in sorted(people, key=lambda x: x.emp_no)

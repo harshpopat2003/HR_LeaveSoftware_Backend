@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app import clock
 from app.models import Employee, LeaveRequest, LeaveType, Role, User
-from app.seed import seed_employee_login
+from app.seed import seed_employee_login, seed_head
 
 API = "/api/v1"
 HR_OK = {"ticketProvided": False}
@@ -168,3 +168,15 @@ def test_head_login_needs_an_employee(client: TestClient, db: Session, as_admin)
     assert r.status_code == 422 and r.json()["error"]["details"]["field"] == "leaveApproval"
     r = client.post(f"{API}/users", json=body | {"employeeId": e.id}, headers=as_admin)
     assert r.status_code == 201, r.text
+
+
+def test_seed_head_login_and_team(db: Session) -> None:
+    head, member = _free_employees(db, 2)
+    out = seed_head(db, head.emp_no, (member.emp_no, "SPX999"), "Secret-123")
+    assert out["username"] == head.emp_no.lower() and out["password"] == "Secret-123"
+    assert out["team"] == [member.emp_no] and out["missing"] == ["SPX999"]
+    u = db.scalar(select(User).where(User.username == out["username"]))
+    assert u is not None and u.role.key == "head_of_department" and u.employee_id == head.id
+    db.refresh(member)
+    assert member.head_id == head.id
+    assert seed_head(db, head.emp_no, (member.emp_no,))["password"] is None  # once

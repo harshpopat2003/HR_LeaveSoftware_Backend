@@ -16,9 +16,10 @@ from app import schemas as S
 from app.db import get_db
 from app.deps import Principal, current_principal, require
 from app.errors import AppError, conflict, forbidden, not_found
-from app.models import FileType
+from app.models import Employee, FileType, VisitVisa
 from app.rules import file_rules as F
 from app.services import files as svc
+from app.services import refs
 from app.services.storage import LocalStorage, disposition, get_storage
 
 router = APIRouter(tags=["files"])
@@ -103,17 +104,19 @@ def list_folders(
     return svc.folders(db, p, kind, company_id, q, status, missing, page, size)
 
 
-@router.get("/employees/{owner_id}/files", response_model=S.FolderOut)
+@router.get("/employees/{key}/files", response_model=S.FolderOut)
 def employee_folder(
-    owner_id: int, p: Principal = Depends(require("files.view")), db: Session = Depends(get_db)
+    key: str, p: Principal = Depends(require("files.view")), db: Session = Depends(get_db)
 ) -> S.FolderOut:
+    """key is the employee's ref from the page address (or their id)."""
+    owner_id = refs.resolve(db, Employee, key, "Employee")
     return svc.folder(db, p, svc.owner_of(db, p, "employee", owner_id))
 
 
-@router.get("/visit-visas/{owner_id}/files", response_model=S.FolderOut)
-def visit_folder(
-    owner_id: int, p: Principal = Depends(require("files.view")), db: Session = Depends(get_db)
-) -> S.FolderOut:
+@router.get("/visit-visas/{key}/files", response_model=S.FolderOut)
+def visit_folder(key: str, p: Principal = Depends(require("files.view")), db: Session = Depends(get_db)) -> S.FolderOut:
+    """key is the visit visa person's ref from the page address (or their id)."""
+    owner_id = refs.resolve(db, VisitVisa, key, "Visit visa person")
     return svc.folder(db, p, svc.owner_of(db, p, "visit_visa", owner_id))
 
 

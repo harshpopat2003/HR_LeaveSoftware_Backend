@@ -14,7 +14,7 @@ from app.db import get_db
 from app.deps import Principal, require
 from app.errors import conflict, invalid, not_found
 from app.models import Asset, AssetCategory, AssetMovement, Employee, LeaveRequest
-from app.services import asset_files, audit, present
+from app.services import asset_files, audit, present, refs
 from app.services import employees as emp_svc
 from app.services import leaves as leave_svc
 from app.services.rules import RulesCache
@@ -110,13 +110,12 @@ def my_asset_history(
     return _move_out(db, moves)
 
 
-@router.get("/assets/{asset_id}", response_model=S.SelfAssetOut)
-def my_asset(
-    asset_id: int, p: Principal = Depends(require("self.view")), db: Session = Depends(get_db)
-) -> S.SelfAssetOut:
-    """One asset the employee has now: its details with labels, and only the movements that involve them."""
+@router.get("/assets/{key}", response_model=S.SelfAssetOut)
+def my_asset(key: str, p: Principal = Depends(require("self.view")), db: Session = Depends(get_db)) -> S.SelfAssetOut:
+    """One asset the employee has now (key = its ref from the page address, or its id): its details with labels,
+    and only the movements that involve them."""
     e = _me(db, p)
-    a = db.get(Asset, asset_id)
+    a = db.get(Asset, refs.resolve(db, Asset, key, "Asset"))
     if a is None or a.employee_id != e.id or a.status != "assigned":
         raise not_found("Asset")
     cat = db.get(AssetCategory, a.category_id)

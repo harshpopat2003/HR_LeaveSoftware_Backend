@@ -13,7 +13,7 @@ import re
 from datetime import date
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app import schemas as S
 from app.deps import Principal, ensure_company
@@ -53,6 +53,10 @@ def remaining_days(v: VisitVisa, today: date) -> int | None:
 def visit_out(v: VisitVisa, today: date) -> S.VisitVisaOut:
     out = S.VisitVisaOut.model_validate(v)
     out.remaining_days = remaining_days(v, today) if v.stage == "open" else None
+    if v.employee_id:
+        sess = object_session(v)
+        e = sess.get(Employee, v.employee_id) if sess else None
+        out.employee_ref = e.ref if e else None
     return out
 
 

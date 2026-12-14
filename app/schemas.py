@@ -393,6 +393,7 @@ class EmployeePatch(CamelIn):
 
 class EmployeeOut(Camel):
     id: int
+    ref: str  # random code for page addresses (no counting numbers in the address)
     emp_no: str
     first_name: str
     last_name: str
@@ -602,6 +603,7 @@ class TeamPerson(Camel):
     """Just enough about a team member for their head of department: no personal or pay details."""
 
     id: int
+    ref: str  # random code for page addresses (no counting numbers in the address)
     emp_no: str
     name: str
     designation: str
@@ -713,7 +715,9 @@ class ValidationOut(Camel):
 
 class LeaveOut(Camel):
     id: int
+    ref: str  # random code for page addresses (no counting numbers in the address)
     employee_id: int
+    employee_ref: str
     emp_no: str
     employee_name: str
     company: CompanyRef
@@ -1137,6 +1141,7 @@ class JoiningForm(CamelIn):
 
 class VisitVisaOut(Camel):
     id: int
+    ref: str  # random code for page addresses (no counting numbers in the address)
     code: str
     full_name: str
     nationality: str
@@ -1154,6 +1159,7 @@ class VisitVisaOut(Camel):
     comments: str
     stage: str
     employee_id: int | None
+    employee_ref: str | None = None
     joining_form: JoiningForm | None = None
     remaining_days: int | None = None
 
@@ -1407,6 +1413,7 @@ class HandBackOptions(Camel):
 
 class PersonRef(Camel):
     id: int
+    ref: str  # random code for page addresses (no counting numbers in the address)
     emp_no: str
     name: str
 
@@ -1466,6 +1473,7 @@ class AssetDocSlotOut(Camel):
 class AssetMoveOut(Camel):
     id: int
     asset_id: int | None
+    asset_ref: str | None = None
     asset_code: str
     asset_name: str
     category_id: int
@@ -1511,8 +1519,10 @@ class SelfAssetOut(Camel):
 
 class AssetOut(Camel):
     id: int
+    ref: str  # random code for page addresses (no counting numbers in the address)
     category_id: int
     category_name: str
+    category_code: str = ""  # for the page address ?category=LAP
     code: str
     name: str
     details: dict[str, Any]
@@ -1579,6 +1589,7 @@ class RoomOut(Camel):
 
 class OccupantOut(Camel):
     id: int
+    ref: str  # random code for page addresses (no counting numbers in the address)
     emp_no: str
     name: str
     room_id: int | None
@@ -1807,6 +1818,7 @@ class FolderTypeOut(Camel):
 class FolderOut(Camel):
     kind: FileOwnerKind
     id: int
+    ref: str  # random code for page addresses (no counting numbers in the address)
     code: str
     name: str
     subtitle: str
@@ -1820,6 +1832,7 @@ class FolderOut(Camel):
 class FolderSummaryOut(Camel):
     kind: FileOwnerKind
     id: int
+    ref: str  # random code for page addresses (no counting numbers in the address)
     code: str
     name: str
     subtitle: str
@@ -1829,3 +1842,53 @@ class FolderSummaryOut(Camel):
     required: int
     missing: list[str]
     expiring: int
+
+
+# ---------------------------------------------------------------- salary increments (S, 2026-12-14)
+class IncrementFileOut(Camel):
+    id: int
+    position: int
+    original_name: str
+    content_type: str
+    size_bytes: int
+    url: str  # opens it (5 minutes)
+    preview_url: str | None
+
+
+class IncrementOut(Camel):
+    id: int
+    increment_date: date
+    note: str
+    files: list[IncrementFileOut]
+    recorded_by: str | None
+    recorded_at: datetime
+
+
+class IncrementFileIn(CamelIn):
+    file_name: str = Field("", max_length=255)
+    content_type: str = Field(min_length=1, max_length=100)
+    size: int = Field(gt=0)
+    preview_size: int | None = Field(None, gt=0)
+
+
+class IncrementIn(CamelIn):
+    increment_date: date
+    note: str = Field("", max_length=1000)
+    files: list[IncrementFileIn] = Field(min_length=1, max_length=3)
+
+
+class IncrementUploadOut(Camel):
+    position: int
+    upload: "UploadTargetOut"
+    preview_upload: "UploadTargetOut | None"
+
+
+class IncrementStartOut(Camel):
+    increment_id: int
+    uploads: list[IncrementUploadOut]
+
+
+class IncrementList(Camel):
+    increments: list[IncrementOut]
+    can_manage: bool
+    max_files: int

@@ -93,6 +93,7 @@ PERMISSIONS = [
     ("self.view", "See own details and assets, ask to hand back own assets", "My account"),
     ("team.leaves", "Approve first and record leave for the employees they head", "My account"),
     ("team.assign", "Assign employees to a head of department", "Leave"),
+    ("increments.manage", "Record salary increments with their documents", "Employees"),
 ]
 # only for employees' own logins (Employee, Head of department): an admin's login is not an employee's
 SELF_ONLY = {"self.view", "team.leaves"}
@@ -121,6 +122,7 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "assets.documents",
             "files.view",
             "team.assign",
+            "increments.manage",
         ],
     ),
     (
@@ -146,6 +148,7 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "files.upload",
             "files.private",
             "team.assign",
+            "increments.manage",
         ],
     ),
 ]
@@ -162,6 +165,7 @@ ROLES.append(
             "data.export",
             "reports.view",
             "team.assign",
+            "increments.manage",
         ],
     )
 )
@@ -543,18 +547,20 @@ def add_leave_salary(db: Session, data: dict[str, Any]) -> tuple[int, int, list[
     return added, skipped, sorted(set(missing))
 
 
-def seed_employee_login(db: Session, emp_no: str, password: str | None = None) -> tuple[str, str | None]:
-    """A login with the Employee role for one employee (S, 2026-12-11: one for now, to see how it looks).
-    Returns (username, password made up or None when the login was already there)."""
+def seed_employee_login(
+    db: Session, emp_no: str, password: str | None = None, role_key: str = "employee"
+) -> tuple[str, str | None]:
+    """A login with the Employee role (or role_key) for one employee (S, 2026-12-11: one for now, to see how it
+    looks). Returns (username, password made up or None when the login was already there)."""
     e = db.scalar(select(Employee).where(Employee.emp_no == emp_no.strip().upper()))
     if e is None:
         raise SystemExit(f"No employee {emp_no} in the app.")
     have = db.scalar(select(User).where(User.employee_id == e.id))
     if have is not None:
         return have.username, None
-    role = db.scalar(select(Role).where(Role.key == "employee"))
+    role = db.scalar(select(Role).where(Role.key == role_key))
     if role is None:
-        raise SystemExit("The Employee role is missing: run alembic upgrade head first.")
+        raise SystemExit(f"The role {role_key} is missing: run alembic upgrade head first.")
     pw = password or secrets.token_urlsafe(12)
     username = e.emp_no.lower()
     db.add(
@@ -564,6 +570,27 @@ def seed_employee_login(db: Session, emp_no: str, password: str | None = None) -
     )
     db.flush()
     return username, pw
+
+
+DEMO_HEAD = ("SPE105", ("SPE007",))  # S, 2026-12-12: demo head of department Favas with SPE007 in his team
+
+
+def seed_head(db: Session, emp_no: str, team: tuple[str, ...], password: str | None = None) -> dict[str, Any]:
+    """A Head of department login for one employee and puts the team employees under them.
+    Returns username, password (None when the login was already there), team (emp nos put under) and missing."""
+    username, pw = seed_employee_login(db, emp_no, password, role_key="head_of_department")
+    head = db.scalar(select(Employee).where(Employee.emp_no == emp_no.strip().upper()))
+    assert head is not None  # seed_employee_login stops when missing
+    placed, missing = [], []
+    for no in team:
+        e = db.scalar(select(Employee).where(Employee.emp_no == no.strip().upper()))
+        if e is None or e.id == head.id:
+            missing.append(no)
+            continue
+        e.head_id = head.id
+        placed.append(e.emp_no)
+    db.flush()
+    return {"username": username, "password": pw, "team": placed, "missing": missing}
 
 
 UPDATE_FIELDS = {  # master JSON key -> employee column, for --update-employees
@@ -781,6 +808,12 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     ap.add_argument("--employee-login", help="emp no: create a login with the Employee role for this employee")
     ap.add_argument("--employee-password", help="password for --employee-login (otherwise a random one is printed)")
     ap.add_argument(
+        "--demo-head",
+        action="store_true",
+        help=f"demo head of department login for {DEMO_HEAD[0]} (password demo123) with {', '.join(DEMO_HEAD[1])} "
+        "in the team, and an Employee login (demo123) for each team member",
+    )
+    ap.add_argument(
         "--add-leave-salary",
         type=Path,
         help="JSON file with more leave salary payments: adds them, skips those already recorded",
@@ -839,6 +872,9 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         emp_login = None
         if args.employee_login:
             emp_login = seed_employee_login(db, args.employee_login, args.employee_password)
+        head = seed_head(db, DEMO_HEAD[0], DEMO_HEAD[1], DEMO_PASSWORD) if args.demo_head else None
+        # S, 2026-12-14: the team members get an Employee login too, to try the leave flow with the head
+        team_logins = [seed_employee_login(db, no, DEMO_PASSWORD) for no in head["team"]] if head else []
         extra = None
         if args.add_leave_salary:
             extra = add_leave_salary(db, json.loads(args.add_leave_salary.read_text(encoding="utf-8")))
@@ -848,6 +884,13 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print("Demo logins: admin, manager, hr1, hr2 (password demo123).")  # noqa: T201
     elif generated:
         print(f"Admin login created. Username: admin  Password: {generated}  (shown once, change it after signing in)")  # noqa: T201
+    if head is not None:
+        pw_note = f"Password: {head['password']}" if head["password"] else "(login was already there)"
+        print(f"Head of department login: {head['username']}  {pw_note}  Team: {', '.join(head['team']) or 'none'}")  # noqa: T201
+        if head["missing"]:
+            print(f"Not found: {', '.join(head['missing'])}")  # noqa: T201
+        for user, pw in team_logins:
+            print(f"Employee login: {user}  {f'Password: {pw}' if pw else '(login was already there)'}")  # noqa: T201
     for user, pw in made.items():
         print(f"Login created. Username: {user}  Password: {pw}  (shown once)")  # noqa: T201
     if loaded is True:

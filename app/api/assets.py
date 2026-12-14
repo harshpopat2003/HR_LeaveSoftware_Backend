@@ -22,7 +22,7 @@ from app.deps import Principal, current_principal, require
 from app.errors import conflict, forbidden, invalid, not_found
 from app.models import Asset, AssetCategory, AssetCategoryApprover, AssetMovement, Employee, Role
 from app.rules import file_rules as F
-from app.services import asset_files, audit, employees
+from app.services import asset_files, audit, employees, refs
 
 router = APIRouter(tags=["assets"])
 
@@ -31,7 +31,7 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 # ---------------------------------------------------------------- helpers
 def _person(e: Employee | None) -> S.PersonRef | None:
-    return S.PersonRef(id=e.id, emp_no=e.emp_no, name=e.full_name) if e else None
+    return S.PersonRef(id=e.id, ref=e.ref, emp_no=e.emp_no, name=e.full_name) if e else None
 
 
 def _people(db: Session, ids: set[int | None]) -> dict[int, Employee]:
@@ -164,6 +164,7 @@ def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = Non
             S.AssetMoveOut(
                 id=m.id,
                 asset_id=m.asset_id,
+                asset_ref=a.ref if a else None,
                 asset_code=a.code if a else "",
                 asset_name=a.name if a else "",
                 category_id=m.category_id,
@@ -190,7 +191,8 @@ def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = Non
 
 def _asset_out(db: Session, assets: list[Asset], p: Principal | None = None) -> list[S.AssetOut]:
     people = _people(db, {a.employee_id for a in assets})
-    cats = {c.id: c.name for c in db.scalars(select(AssetCategory))}
+    cat_rows = {c.id: c for c in db.scalars(select(AssetCategory))}
+    cats = {k: c.name for k, c in cat_rows.items()}
     ids = [a.id for a in assets]
     pend = list(
         db.scalars(select(AssetMovement).where(AssetMovement.asset_id.in_(ids), AssetMovement.status == "pending"))
@@ -199,8 +201,10 @@ def _asset_out(db: Session, assets: list[Asset], p: Principal | None = None) -> 
     return [
         S.AssetOut(
             id=a.id,
+            ref=a.ref,
             category_id=a.category_id,
             category_name=cats.get(a.category_id, ""),
+            category_code=cat_rows[a.category_id].code if a.category_id in cat_rows else "",
             code=a.code,
             name=a.name,
             details=a.details,
@@ -426,11 +430,10 @@ def next_code(
     return {"code": _next_code(db, _category(db, category_id))}
 
 
-@router.get("/assets/{asset_id}", response_model=S.AssetOut)
-def get_asset(
-    asset_id: int, p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)
-) -> S.AssetOut:
-    return _asset_out(db, [_asset(db, asset_id)], p)[0]
+@router.get("/assets/{key}", response_model=S.AssetOut)
+def get_asset(key: str, p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)) -> S.AssetOut:
+    """key is the asset's ref from the page address (or its id)."""
+    return _asset_out(db, [_asset(db, refs.resolve(db, Asset, key, "Asset"))], p)[0]
 
 
 @router.post("/assets", response_model=S.AssetOut, status_code=201)

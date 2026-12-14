@@ -36,6 +36,7 @@ NAMING_KEY = "file_naming"
 class Owner:
     kind: str  # employee | visit_visa
     id: int
+    ref: str
     code: str
     name: str
     subtitle: str
@@ -46,12 +47,12 @@ class Owner:
 
 def employee_owner(e: Employee) -> Owner:
     sub = " · ".join(x for x in (e.designation, e.company.name if e.company else "") if x)
-    return Owner("employee", e.id, e.emp_no, e.full_name, sub, e.company_id, employee=e)
+    return Owner("employee", e.id, e.ref, e.emp_no, e.full_name, sub, e.company_id, employee=e)
 
 
 def visit_owner(v: VisitVisa) -> Owner:
     sub = " · ".join(x for x in ("Visit visa", v.designation, v.company) if x)
-    return Owner("visit_visa", v.id, v.code, v.full_name, sub, None, visit=v)
+    return Owner("visit_visa", v.id, v.ref, v.code, v.full_name, sub, None, visit=v)
 
 
 def owner_of(db: Session, p: Principal, kind: str, owner_id: int) -> Owner:
@@ -259,6 +260,7 @@ def folder(db: Session, p: Principal, o: Owner) -> S.FolderOut:
     return S.FolderOut(
         kind=o.kind,
         id=o.id,
+        ref=o.ref,
         code=o.code,
         name=o.name,
         subtitle=o.subtitle,
@@ -611,12 +613,12 @@ def folders(
 ) -> S.Page[S.FolderSummaryOut]:
     types = [t for t in db.scalars(select(FileType).where(FileType.is_active.is_(True))) if _for_kind(t, kind)]
     required = {t.id: t.name for t in types if t.required}
-    owners: list[tuple[int, str, str, str, str]] = []  # id, code, name, subtitle, status
+    owners: list[tuple[int, str, str, str, str, str]] = []  # id, code, name, subtitle, status, ref
     if kind == "employee":
         stmt = emp_svc.filtered(scope(p, company_id), q, status=status or None).order_by(Employee.emp_no)
         for e in db.scalars(stmt).unique():
             sub = " · ".join(x for x in (e.designation, e.company.name if e.company else "") if x)
-            owners.append((e.id, e.emp_no, e.full_name, sub, e.status))
+            owners.append((e.id, e.emp_no, e.full_name, sub, e.status, e.ref))
         col = StoredFile.employee_id
     else:
         vstmt = select(VisitVisa).order_by(VisitVisa.code)
@@ -626,7 +628,7 @@ def folders(
         vstmt = vstmt.where(VisitVisa.stage == (status or "open"))
         for v in db.scalars(vstmt):
             sub = " · ".join(x for x in (v.designation, v.company) if x)
-            owners.append((v.id, v.code, v.full_name, sub, v.stage))
+            owners.append((v.id, v.code, v.full_name, sub, v.stage, v.ref))
         col = StoredFile.visit_visa_id
     ids = [o[0] for o in owners]
     have: dict[int, set[int]] = {i: set() for i in ids}
@@ -647,7 +649,7 @@ def folders(
             if exp is not None and exp <= soon:
                 expiring[oid] += 1
     items: list[S.FolderSummaryOut] = []
-    for oid, code, name, sub, st in owners:
+    for oid, code, name, sub, st, ref in owners:
         miss = [n for tid, n in required.items() if tid not in have[oid]]
         if missing_only and not miss:
             continue
@@ -655,6 +657,7 @@ def folders(
             S.FolderSummaryOut(
                 kind=kind,
                 id=oid,
+                ref=ref,
                 code=code,
                 name=name,
                 subtitle=sub,

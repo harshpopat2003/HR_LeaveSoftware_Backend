@@ -27,6 +27,7 @@ router = APIRouter(tags=["heads"])
 def _person(e: Employee) -> S.TeamPerson:
     return S.TeamPerson(
         id=e.id,
+        ref=e.ref,
         emp_no=e.emp_no,
         name=e.full_name,
         designation=e.designation,

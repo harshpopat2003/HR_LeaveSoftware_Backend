@@ -7,6 +7,7 @@ Rules kept by the database itself:
 - audit_log is append only (trigger, created in the migration).
 """
 
+import secrets
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -36,6 +37,19 @@ from app.db import Base
 DOC_TYPES = ("passport", "emirates_id", "visit_visa", "residence_visa", "work_permit")
 LEAVE_STATUSES = ("pending", "approved", "rejected", "cancelled")
 EMPLOYEE_STATUSES = ("active", "inactive", "left")
+
+
+REF_ALPHABET = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/l/I look-alikes
+REF_LENGTH = 10
+
+
+def new_ref() -> str:
+    """A random code that stands for a record in page addresses, instead of its counting number
+    (S, 2026-12-12: no numbers in the address). Never changes once given."""
+    while True:
+        ref = "".join(secrets.choice(REF_ALPHABET) for _ in range(REF_LENGTH))
+        if not ref.isdigit():  # all digits would read as an id
+            return ref
 
 
 def _in(col: str, values: tuple[str, ...]) -> str:
@@ -100,6 +114,7 @@ class Employee(Tracked, Base):
         ),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    ref: Mapped[str] = mapped_column(String(16), unique=True, nullable=False, default=new_ref)
     company_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
     department_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     emp_no: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
@@ -245,6 +260,7 @@ class LeaveRequest(Tracked, Base):
         Index("ix_leave_requests_status", "status"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    ref: Mapped[str] = mapped_column(String(16), unique=True, nullable=False, default=new_ref)
     employee_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False
     )
@@ -526,6 +542,7 @@ class VisitVisa(Tracked, Base):
         Index("ix_visit_visas_stage", "stage"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    ref: Mapped[str] = mapped_column(String(16), unique=True, nullable=False, default=new_ref)
     code: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
     full_name: Mapped[str] = mapped_column(String(200), nullable=False)
     nationality: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
@@ -652,6 +669,7 @@ class Asset(Tracked, Base):
         Index("ix_assets_employee", "employee_id"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    ref: Mapped[str] = mapped_column(String(16), unique=True, nullable=False, default=new_ref)
     category_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("asset_categories.id", ondelete="RESTRICT"), nullable=False
     )
@@ -757,6 +775,49 @@ class Accommodation(Tracked, Base):
         cascade="all, delete-orphan",
         order_by="AccommodationRoom.room_no",
     )
+
+
+class EmployeeIncrement(Base):
+    """A salary increment of an employee (S, 2026-12-14): its date, a note and 1 to 3 documents. Recorded by HR,
+    Manager or Finance from the employee page. 'uploading' until its documents have arrived. The newest date
+    is the employee's last_increment_date."""
+
+    __tablename__ = "employee_increments"
+    __table_args__ = (
+        CheckConstraint("status IN ('uploading', 'ready')", name="ck_employee_increments_status"),
+        Index("ix_employee_increments_employee", "employee_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    employee_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="CASCADE"), nullable=False)
+    increment_date: Mapped[date] = mapped_column(Date, nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="uploading")
+    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    files: Mapped[list["IncrementFile"]] = relationship(
+        back_populates="increment", cascade="all, delete-orphan", order_by="IncrementFile.position"
+    )
+
+
+class IncrementFile(Base):
+    """One of the (up to 3) documents of an increment."""
+
+    __tablename__ = "increment_files"
+    __table_args__ = (
+        CheckConstraint("position BETWEEN 1 AND 3", name="ck_increment_files_position"),
+        UniqueConstraint("increment_id", "position", name="uq_increment_files_position"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    increment_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("employee_increments.id", ondelete="CASCADE"), nullable=False
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    preview_key: Mapped[str | None] = mapped_column(String(200))
+    original_name: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    increment: Mapped[EmployeeIncrement] = relationship(back_populates="files")
 
 
 class TenancyFile(Base):
