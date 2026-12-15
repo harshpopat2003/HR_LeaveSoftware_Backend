@@ -91,6 +91,15 @@ def test_add_give_transfer_return_with_approval(client: TestClient, as_hr, as_ma
         ("assigned", "done"),
         ("added", "done"),
     ]
+    # recent decisions for the Approvals page: latest first, with what happened (withdrawn included)
+    w = client.post(f"{API}/assets/{a['id']}/give", json={"employeeId": a1.id}, headers=as_hr)
+    assert w.status_code == 200, w.text
+    req = client.post(f"{API}/assets/{a['id']}/requests", json={"kind": "returned"}, headers=as_hr).json()
+    client.post(f"{API}/asset-requests/{req['id']}/cancel", json={}, headers=as_hr)
+    done = client.get(f"{API}/asset-requests", params={"status": "decided", "limit": 4}, headers=as_manager).json()
+    assert [x["outcome"] for x in done] == ["withdrawn", "approved", "rejected", "approved"]
+    req = client.post(f"{API}/assets/{a['id']}/requests", json={"kind": "returned"}, headers=as_hr).json()
+    client.post(f"{API}/asset-requests/{req['id']}/approve", json={}, headers=as_manager)
     r = client.post(f"{API}/assets/{a['id']}/retire", json={"note": "Broken screen"}, headers=as_hr)
     assert r.json()["status"] == "retired"
 

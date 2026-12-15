@@ -150,6 +150,16 @@ def can_decide(p: Principal | None, c: AssetCategory | None) -> bool:
     return p.can("assets.approve")
 
 
+WITHDRAWN = "Withdrawn"  # cancel_request keeps a withdrawn request as rejected with this note
+
+
+def _outcome(m: AssetMovement) -> str:
+    """What happened to a request, as shown to people: pending, approved, rejected or withdrawn."""
+    if m.status == "rejected" and m.decision_note == WITHDRAWN:
+        return "withdrawn"
+    return m.status
+
+
 def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = None) -> list[S.AssetMoveOut]:
     people = _people(db, {m.from_employee_id for m in moves} | {m.to_employee_id for m in moves})
     users = employees.user_names(db, {m.created_by for m in moves} | {m.decided_by for m in moves})
@@ -181,6 +191,7 @@ def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = Non
                 decided_by=users.get(m.decided_by) if m.decided_by else None,
                 decided_at=m.decided_at,
                 decision_note=m.decision_note,
+                outcome=_outcome(m),
                 condition=m.condition,
                 can_decide=m.status == "pending" and can_decide(p, cat_rows.get(m.category_id)),
                 photos=photos.get(m.id, []),
@@ -613,11 +624,14 @@ def asset_history(
 # ---------------------------------------------------------------- hand-over requests
 @router.get("/asset-requests", response_model=list[S.AssetMoveOut])
 def list_requests(
-    status: str = Query("pending", pattern="^(pending|approved|rejected)$"),
+    status: str = Query("pending", pattern="^(pending|approved|rejected|decided)$"),
+    limit: int = Query(500, ge=1, le=500),
     p: Principal = Depends(current_principal),
     db: Session = Depends(get_db),
 ) -> list[S.AssetMoveOut]:
-    """Hand-over requests. Someone who only approves a category (and cannot view assets) sees that category's."""
+    """Hand-over requests. Someone who only approves a category (and cannot view assets) sees that category's.
+    status=decided: requests that were approved, rejected or withdrawn, the latest decision first (S, 2026-12-15:
+    recent asset decisions on the Approvals page)."""
     mine = None
     if not (p.can("assets.view") or p.is_admin):
         mine = list(
@@ -629,11 +643,13 @@ def list_requests(
         db.scalars(
             select(AssetMovement)
             .where(
-                AssetMovement.status == status,
+                (AssetMovement.status.in_(("approved", "rejected")) & AssetMovement.decided_at.is_not(None))
+                if status == "decided"
+                else AssetMovement.status == status,
                 AssetMovement.category_id.in_(mine) if mine is not None else AssetMovement.id.is_not(None),
             )
-            .order_by(AssetMovement.id.desc())
-            .limit(500)
+            .order_by(AssetMovement.decided_at.desc() if status == "decided" else AssetMovement.id.desc())
+            .limit(limit)
         )
     )
     return _move_out(db, moves, p)
@@ -702,7 +718,7 @@ def cancel_request(
 ) -> S.AssetMoveOut:
     """Withdraws a request that is still waiting (by the person who asked, or anyone with assets.manage)."""
     m, a = _decide(db, p, move_id)
-    m.status, m.decided_by, m.decided_at, m.decision_note = "rejected", p.id, clock.now_utc(), "Withdrawn"
+    m.status, m.decided_by, m.decided_at, m.decision_note = "rejected", p.id, clock.now_utc(), WITHDRAWN
     audit.record(db, p.id, "update", "asset_movement", m.id, None, label=f"Asset {_label(a)}: request withdrawn")
     db.commit()
     return _move_out(db, [m], p)[0]

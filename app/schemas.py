@@ -1512,6 +1512,7 @@ class AssetMoveOut(Camel):
     decided_by: str | None
     decided_at: datetime | None
     decision_note: str
+    outcome: str = ""  # pending | approved | rejected | withdrawn (withdrawn is stored as rejected + note)
     can_decide: bool = False  # the signed-in person approves this request
     photos: list["AssetFileOut"] = []  # taken at this hand-over (S, 2026-12-12)
     condition: str | None = None
