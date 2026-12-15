@@ -26,8 +26,8 @@ DOC_LABEL: dict[str, str] = {
 }
 
 
-# A = executives (SPE), B = workers (SPW), C = house help (SPP). C has the same leave rules as B.
-CATEGORY_LABEL = {"A": "Executives", "B": "Workers", "C": "House help"}
+# A = executives (SPE), B = workers (SPW), C = home staff (SPP). C has the same leave rules as B.
+CATEGORY_LABEL = {"A": "Executives", "B": "Workers", "C": "Home Staff"}
 
 
 class TicketCycle(BaseModel):

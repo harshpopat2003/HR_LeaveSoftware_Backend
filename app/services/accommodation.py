@@ -36,8 +36,9 @@ def place_brief(a: Accommodation | None, room: AccommodationRoom | None, today: 
         contract = tenancy_files.by_place(db, [a.id])[a.id][0]
     return S.AccommodationBrief(
         id=a.id, kind=a.kind, name=a.name, room_id=room.id if room else None, room_no=room.room_no if room else "",
-        address=address(a), map_link=a.map_link, contact_no=a.contact_no, tenancy_end=a.tenancy_end,
-        tenancy_days_left=left, tenancy_level=level, contract=contract,
+        address=address(a), map_link=a.map_link, contact_no=a.contact_no,
+        tenancy_start=a.tenancy_start, tenancy_end=a.tenancy_end, tenancy_days_left=left,
+        tenancy_level=level, contract=contract,
     )  # fmt: skip
 
 
@@ -56,6 +57,8 @@ def out(
     """One place with everyone living there: employees, visit visa people (open visas) and people not in the app
     kept by name. Each counts in the room's and the place's numbers."""
     left, level = R.tenancy_status(a.tenancy_end, today)
+    if a.closed_on is not None:
+        left, level = None, "none"  # a closed place has nothing to renew
     rooms = {r.id: r for r in a.rooms}
     count = {r.id: 0 for r in a.rooms}
 
@@ -102,7 +105,7 @@ def out(
             for r in sorted(a.rooms, key=_room_order)
         ],
         beds=sum(b for b in beds if b) if beds and all(beds) else None, place_beds=a.beds,
-        occupants=occupants,
+        occupants=occupants, closed_on=a.closed_on, closed_note=a.closed_note, moved_to_id=a.moved_to_id,
     )  # fmt: skip
 
 
@@ -115,7 +118,8 @@ def load(db: Session, data: list[dict[str, Any]]) -> dict[str, Any]:
 
     from app.services import tenancy_files
 
-    done: dict[str, Any] = {"places": 0, "people": 0, "others": 0, "not_found": []}
+    done: dict[str, Any] = {"places": 0, "people": 0, "others": 0, "not_found": [], "closed": []}
+    moved_to: dict[str, str] = {}  # closed place -> where its people went
     for x in data:
         a = db.scalar(select(Accommodation).where(Accommodation.name == x["name"]))
         if a is None:
@@ -132,6 +136,10 @@ def load(db: Session, data: list[dict[str, Any]]) -> dict[str, Any]:
                 setattr(a, k, x[k])
         if x.get("notes") and not a.notes:
             a.notes = x["notes"]
+        if x.get("closed") and a.closed_on is None:
+            a.closed_on = date.fromisoformat(x["closed"]["on"])
+            a.closed_note = x["closed"].get("note", "")
+            moved_to[a.name] = x["closed"].get("moved_to", "")
         db.flush()
         rooms = {r.room_no: r for r in a.rooms}
         for r in x.get("rooms", []):
@@ -172,4 +180,11 @@ def load(db: Session, data: list[dict[str, Any]]) -> dict[str, Any]:
                                       note=o.get("note", "")))  # fmt: skip
             done["others"] += 1
         db.flush()
+    for name, target in moved_to.items():
+        a = db.scalar(select(Accommodation).where(Accommodation.name == name))
+        to = db.scalar(select(Accommodation).where(Accommodation.name == target)) if target else None
+        if a is not None:
+            a.moved_to_id = to.id if to else None
+            done["closed"].append(name)
+    db.flush()
     return done

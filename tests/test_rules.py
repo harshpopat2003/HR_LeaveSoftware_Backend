@@ -199,4 +199,4 @@ def test_category_c_works_like_b() -> None:
     assert R.ticket_info(c, [date(2025, 3, 1)], today).next_due == date(2028, 1, 10)  # covers the Jan 2026 cycle
     assert R.annual_period(c, today) == R.annual_period(b, today)
     assert R.annual_entitlement(c, R.annual_period(c, today), today) == 60
-    assert R.CATEGORY_LABEL["C"] == "House help"
+    assert R.CATEGORY_LABEL["C"] == "Home Staff"

@@ -1321,6 +1321,7 @@ class AssetCategoryIn(CamelIn):
     photo_slots: list[AssetSlot] | None = Field(None, max_length=12)  # None = one "Photo" for items, none for stock
     doc_slots: list[AssetSlot] = Field(default_factory=list, max_length=12)
     extra_photos: int = Field(0, ge=0, le=10)  # how many more photos may be added at a hand-over
+    group_field: str = Field("", max_length=60)  # one of the fields' keys: the list is grouped by it
 
 
 class AssetCategoryPatch(CamelIn):
@@ -1332,6 +1333,7 @@ class AssetCategoryPatch(CamelIn):
     photo_slots: list[AssetSlot] | None = Field(None, max_length=12)
     doc_slots: list[AssetSlot] | None = Field(None, max_length=12)
     extra_photos: int | None = Field(None, ge=0, le=10)
+    group_field: str | None = Field(None, max_length=60)
 
 
 class AssetCategoryOut(Camel):
@@ -1351,6 +1353,7 @@ class AssetCategoryOut(Camel):
     photo_slots: list[dict[str, Any]] = []
     doc_slots: list[dict[str, Any]] = []
     extra_photos: int = 0
+    group_field: str = ""
 
 
 class StockChangeIn(CamelIn):
@@ -1634,6 +1637,14 @@ class OccupantOut(Camel):
     note: str = ""
 
 
+class PlaceOccupantIn(CamelIn):
+    """Put someone in a place and room (S, 2026-12-15: "+" on a room, and dragging a name to another room)."""
+
+    kind: Literal["employee", "visit_visa", "other"]
+    id: int
+    room_id: int | None = None
+
+
 class OtherOccupantIn(CamelIn):
     name: str = Field(min_length=1, max_length=120)
     room_id: int | None = None
@@ -1698,6 +1709,19 @@ class AccommodationOut(Camel):
     occupants: list[OccupantOut]  # employees, visit visa people and others, all counted
     contract: TenancyFileOut | None = None  # the current tenancy contract (outside accommodation)
     older_contracts: list[TenancyFileOut] = []
+    closed_on: date | None = None  # S, 2026-12-15: closed places are history; nobody lives there
+    closed_note: str = ""
+    moved_to_id: int | None = None
+    moved_to_name: str = ""
+
+
+class AccommodationCloseIn(CamelIn):
+    """Close a place: everyone living there moves to another open place (and room, if given)."""
+
+    move_to_id: int | None = None
+    move_to_room_id: int | None = None
+    closed_on: date | None = None  # default today
+    note: str = Field("", max_length=500)
 
 
 class AccommodationOptions(Camel):
@@ -1715,6 +1739,7 @@ class AccommodationBrief(Camel):
     address: str
     map_link: str
     contact_no: str
+    tenancy_start: date | None = None
     tenancy_end: date | None
     tenancy_days_left: int | None
     tenancy_level: Literal["none", "expired", "soon", "ok"]

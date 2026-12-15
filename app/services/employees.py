@@ -124,9 +124,13 @@ def check_accommodation(db: Session, acc_id: int | None, room_id: int | None) ->
             raise invalid("Unknown room.", {"field": "accommodationRoomId"})
         if acc_id is not None and room.accommodation_id != acc_id:
             raise invalid("That room is in another accommodation.", {"field": "accommodationRoomId"})
-        return room.accommodation_id
-    if acc_id is not None and db.get(Accommodation, acc_id) is None:
-        raise invalid("Unknown accommodation.", {"field": "accommodationId"})
+        acc_id = room.accommodation_id
+    if acc_id is not None:
+        a = db.get(Accommodation, acc_id)
+        if a is None:
+            raise invalid("Unknown accommodation.", {"field": "accommodationId"})
+        if a.closed_on is not None:
+            raise invalid(f"{a.name} is closed. Choose another place.", {"field": "accommodationId"})
     return acc_id
 
 

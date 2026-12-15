@@ -241,6 +241,13 @@ def _approver_roles(db: Session, p: Principal, role_ids: list[int]) -> list[Role
     return roles
 
 
+def _group_field(fields: list[dict[str, Any]], key: str) -> str:
+    """The list may be grouped by one of the category's own text fields (S, 2026-12-15: plates by company)."""
+    if key and key not in {f["key"] for f in fields if f.get("type", "text") == "text"}:
+        raise invalid("Group the list by one of this category's text fields.", {"field": "groupField"})
+    return key
+
+
 def _category_out(db: Session, c: AssetCategory) -> S.AssetCategoryOut:
     o = S.AssetCategoryOut.model_validate(c)
     o.approver_role_ids = [x.id for x in c.approver_roles]
@@ -301,6 +308,7 @@ def create_category(
         else ([] if body.kind == "stock" else list(F.DEFAULT_PHOTO_SLOTS)),
         extra_photos=body.extra_photos,
     )  # fmt: skip
+    c.group_field = _group_field(c.fields, body.group_field)
     if body.approver_role_ids:
         c.approver_roles = _approver_roles(db, p, body.approver_role_ids)
     db.add(c)
@@ -344,6 +352,10 @@ def update_category(
         c.doc_slots = _slots(body.doc_slots, "documents")
     if body.extra_photos is not None:
         c.extra_photos = body.extra_photos
+    if body.group_field is not None:
+        c.group_field = _group_field(c.fields, body.group_field)
+    elif body.fields is not None and c.group_field not in {f["key"] for f in c.fields}:
+        c.group_field = ""  # its field was removed
     if body.approver_role_ids is not None and sorted(body.approver_role_ids) != sorted(x.id for x in c.approver_roles):
         c.approver_roles = _approver_roles(db, p, body.approver_role_ids)
     c.updated_by = p.id

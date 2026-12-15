@@ -78,6 +78,7 @@ def _one(db: Session, a: Accommodation) -> S.AccommodationOut:
     db.refresh(a)
     ids = [a.id]
     out = svc.out(a, _residents(db, ids)[a.id], clock.today(), _visitors(db, ids)[a.id], _others(db, ids)[a.id])
+    _moved_names(db, [out])
     return _with_contract(db, [out])[0]
 
 
@@ -91,13 +92,31 @@ def _flush(db: Session, what: str) -> None:
 
 @router.get("/accommodations", response_model=list[S.AccommodationOut])
 def list_accommodations(
-    p: Principal = Depends(require("employees.view")), db: Session = Depends(get_db)
+    include_closed: bool = False,
+    p: Principal = Depends(require("employees.view")),
+    db: Session = Depends(get_db),
 ) -> list[S.AccommodationOut]:
-    rows = list(db.scalars(select(Accommodation).order_by(Accommodation.kind, Accommodation.name)))
+    """Open places. Closed places (S, 2026-12-15) only with include_closed, for the Accommodation page's history:
+    they are left out of place lists, counts and renewal reminders everywhere else."""
+    q = select(Accommodation).order_by(Accommodation.kind, Accommodation.name)
+    if not include_closed:
+        q = q.where(Accommodation.closed_on.is_(None))
+    rows = list(db.scalars(q))
     ids = [a.id for a in rows]
     people, visits, others = _residents(db, ids), _visitors(db, ids), _others(db, ids)
     t = clock.today()
-    return _with_contract(db, [svc.out(a, people[a.id], t, visits[a.id], others[a.id]) for a in rows])
+    outs = [svc.out(a, people[a.id], t, visits[a.id], others[a.id]) for a in rows]
+    _moved_names(db, outs)
+    return _with_contract(db, outs)
+
+
+def _moved_names(db: Session, outs: list[S.AccommodationOut]) -> None:
+    ids = {o.moved_to_id for o in outs if o.moved_to_id}
+    if ids:
+        rows = db.execute(select(Accommodation.id, Accommodation.name).where(Accommodation.id.in_(ids))).all()
+        names: dict[int, str] = {i: n for i, n in rows}
+        for o in outs:
+            o.moved_to_name = names.get(o.moved_to_id, "") if o.moved_to_id else ""
 
 
 @router.get("/accommodation-options", response_model=S.AccommodationOptions)
@@ -171,6 +190,74 @@ def delete_accommodation(
     return Response(status_code=204)
 
 
+@router.post("/accommodations/{acc_id}/close", response_model=S.AccommodationOut)
+def close_accommodation(
+    acc_id: int,
+    body: S.AccommodationCloseIn,
+    p: Principal = Depends(require("employees.edit")),
+    db: Session = Depends(get_db),
+) -> S.AccommodationOut:
+    """Close a place (S, 2026-12-15: "cancel Flat 310 and move all the people to Flat 201"). Everyone living there
+    (employees, visit visa people and names not in the app) moves to the chosen open place and room. The closed
+    place keeps its details and tenancy contracts as history, and leaves the lists and renewal reminders."""
+    a = _get(db, acc_id)
+    if a.closed_on is not None:
+        raise conflict("This place is already closed.")
+    emps = _residents(db, [a.id])[a.id]
+    visits = _visitors(db, [a.id])[a.id]
+    others = _others(db, [a.id])[a.id]
+    to: Accommodation | None = None
+    if body.move_to_id is not None:
+        to = _get(db, body.move_to_id)
+        if to.id == a.id:
+            raise invalid("Choose another place to move the people to.", {"field": "moveToId"})
+        if to.closed_on is not None:
+            raise invalid("That place is closed.", {"field": "moveToId"})
+    if body.move_to_room_id is not None:
+        room = _room(db, body.move_to_room_id)
+        if to is None or room.accommodation_id != to.id:
+            raise invalid("That room is in another place.", {"field": "moveToRoomId"})
+    if (emps or visits or others) and to is None:
+        raise invalid("Choose where the people living here move to.", {"field": "moveToId"})
+    room_id = body.move_to_room_id
+    for e in emps:
+        e.accommodation_id, e.accommodation_room_id = to.id, room_id  # type: ignore[union-attr]
+    for v in visits:
+        v.accommodation_id, v.accommodation_room_id = to.id, room_id  # type: ignore[union-attr]
+    for o in others:
+        o.accommodation_id, o.room_id = to.id, room_id  # type: ignore[union-attr]
+    before = audit.snap(a)
+    a.closed_on = body.closed_on or clock.today()
+    a.closed_note = body.note.strip()
+    a.moved_to_id = to.id if to else None
+    a.updated_by = p.id
+    db.flush()
+    moved = len(emps) + len(visits) + len(others)
+    audit.record(
+        db, p.id, "update", "accommodation", a.id, before=before, after=audit.snap(a),
+        label=f"Accommodation {a.name} closed" + (f", {moved} moved to {to.name}" if to else ""),
+    )  # fmt: skip
+    db.commit()
+    return _one(db, a)
+
+
+@router.post("/accommodations/{acc_id}/reopen", response_model=S.AccommodationOut)
+def reopen_accommodation(
+    acc_id: int, p: Principal = Depends(require("employees.edit")), db: Session = Depends(get_db)
+) -> S.AccommodationOut:
+    """Undo a close. The people who moved stay where they are now; move them back from their own forms."""
+    a = _get(db, acc_id)
+    if a.closed_on is None:
+        raise conflict("This place is not closed.")
+    before = audit.snap(a)
+    a.closed_on, a.closed_note, a.moved_to_id, a.updated_by = None, "", None, p.id
+    db.flush()
+    audit.record(db, p.id, "update", "accommodation", a.id, before=before, after=audit.snap(a),
+                 label=f"Accommodation {a.name} reopened")  # fmt: skip
+    db.commit()
+    return _one(db, a)
+
+
 @router.post("/accommodations/{acc_id}/rooms", response_model=S.AccommodationOut, status_code=201)
 def add_room(
     acc_id: int, body: S.RoomIn, p: Principal = Depends(require("employees.edit")), db: Session = Depends(get_db)
@@ -233,6 +320,56 @@ def delete_room(
     return _one(db, _get(db, acc_id))
 
 
+# ---------------------------------------------------------------- placing people (S, 2026-12-15)
+@router.post("/accommodations/{acc_id}/place", response_model=S.AccommodationOut)
+def place_occupant(
+    acc_id: int,
+    body: S.PlaceOccupantIn,
+    p: Principal = Depends(require("employees.edit")),
+    db: Session = Depends(get_db),
+) -> S.AccommodationOut:
+    """Puts an employee, a visit visa person or a name not in the app in this place and room: the "+" on a room
+    and dragging a name from one room to another on the map. Someone placed elsewhere moves here."""
+    from app.services.employees import check_accommodation
+
+    a = _get(db, acc_id)
+    if a.closed_on is not None:
+        raise conflict("This place is closed.")
+    check_accommodation(db, a.id, body.room_id)
+    person: Employee | VisitVisa | AccommodationOther | None
+    if body.kind == "employee":
+        person = db.get(Employee, body.id)
+        if person is None or person.status != "active":
+            raise invalid("Choose an active employee.", {"field": "id"})
+        before = (person.accommodation_id, person.accommodation_room_id)
+        person.accommodation_id, person.accommodation_room_id = a.id, body.room_id
+        who = f"{person.emp_no} {person.full_name}"
+    elif body.kind == "visit_visa":
+        person = db.get(VisitVisa, body.id)
+        if person is None or person.stage != "open":
+            raise invalid("Choose an open visit visa.", {"field": "id"})
+        before = (person.accommodation_id, person.accommodation_room_id)
+        person.accommodation_id, person.accommodation_room_id = a.id, body.room_id
+        who = f"{person.code} {person.full_name}".strip()
+    else:
+        person = db.get(AccommodationOther, body.id)
+        if person is None:
+            raise not_found("Person")
+        before = (person.accommodation_id, person.room_id)
+        person.accommodation_id, person.room_id = a.id, body.room_id
+        who = person.name
+    db.flush()
+    room = db.get(AccommodationRoom, body.room_id) if body.room_id else None
+    audit.record(
+        db, p.id, "update", "accommodation", a.id,
+        before={"accommodation_id": before[0], "room_id": before[1]},
+        after={"accommodation_id": a.id, "room_id": body.room_id},
+        label=f"{who} placed in {a.name}" + (f", room {room.room_no}" if room else ""),
+    )  # fmt: skip
+    db.commit()
+    return _one(db, a)
+
+
 # ---------------------------------------------------------------- people not in the app (S, 2026-12-14)
 @router.post("/accommodations/{acc_id}/others", response_model=S.AccommodationOut, status_code=201)
 def add_other(
@@ -243,6 +380,8 @@ def add_other(
 ) -> S.AccommodationOut:
     """Someone living here who is not in the app (a guest, another company's staff), kept by name."""
     a = _get(db, acc_id)
+    if a.closed_on is not None:
+        raise conflict("This place is closed.")
     if body.room_id is not None and _room(db, body.room_id).accommodation_id != a.id:
         raise invalid("That room is in another accommodation.", {"field": "roomId"})
     o = AccommodationOther(

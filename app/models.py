@@ -652,6 +652,8 @@ class AssetCategory(Tracked, Base):
     photo_slots: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     doc_slots: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     extra_photos: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")  # more photos allowed
+    # S, 2026-12-15: the field the category's list is grouped by (number plates: the company), "" = no groups
+    group_field: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
     # the roles whose people approve hand-backs and transfers of this category (S, 2026-12-11: roles, not people;
     # several allowed; only the System Administrator sets them). None = anyone whose role has assets.approve.
     approver_roles: Mapped[list["Role"]] = relationship(
@@ -789,6 +791,12 @@ class Accommodation(Tracked, Base):
     landlord: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
     in_charge: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
     in_charge_phone: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
+    # S, 2026-12-15: a closed place (flat given back) is kept as history; its people moved to moved_to
+    closed_on: Mapped[date | None] = mapped_column(Date)
+    closed_note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    moved_to_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("accommodations.id", ondelete="SET NULL", name="fk_accommodations_moved_to")
+    )
     rooms: Mapped[list["AccommodationRoom"]] = relationship(
         back_populates="accommodation",
         lazy="selectin",

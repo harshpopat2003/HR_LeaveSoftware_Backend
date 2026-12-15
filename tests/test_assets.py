@@ -22,7 +22,9 @@ def _cat(client: TestClient, h: dict[str, str], name: str) -> dict:
 
 def test_starting_categories_and_permissions(client: TestClient, as_hr, as_manager) -> None:
     cats = client.get(f"{API}/asset-categories", headers=as_hr).json()
-    assert [c["name"] for c in cats] == ["Laptop", "Mobile", "Tablet", "Keyboard and mouse", "SIM card", "Car"]
+    assert [c["name"] for c in cats] == [
+        "Laptop", "Mobile", "Tablet", "Keyboard and mouse", "SIM card", "Car", "Number plate",
+    ]  # fmt: skip
     car = _cat(client, as_hr, "Car")
     assert [f["label"] for f in car["fields"] if f["alert"]] == ["Mulkiya expiry", "Insurance expiry"]
     # managers see and approve, but do not add
@@ -240,3 +242,25 @@ def test_one_approver_role_per_category(
     ok = client.post(f"{API}/asset-requests/{req['id']}/approve", json={}, headers=headers_for("finance1"))
     assert ok.status_code == 200 and ok.json()["status"] == "approved"
     assert next(u for u in users if u["username"] == "hr1")["assetCategories"] == ["Laptop"]
+
+
+def test_number_plates_grouped_by_company(client: TestClient, as_hr) -> None:
+    """S, 2026-12-15: plates registered in a company's name but on no vehicle, with an expiry and an optional
+    document; the list is grouped by the company."""
+    cat = _cat(client, as_hr, "Number plate")
+    assert cat["code"] == "PLT" and cat["groupField"] == "registeredTo" and cat["photoSlots"] == []
+    assert [d["key"] for d in cat["docSlots"]] == ["plate_document"]
+    expiry = next(f for f in cat["fields"] if f["key"] == "expiryDate")
+    assert expiry["type"] == "date" and expiry["alert"] and expiry["required"]
+    body = {
+        "categoryId": cat["id"], "code": "PLT-SHJ-1-9753", "name": "Sharjah 1 9753",
+        "details": {"emirate": "Sharjah", "plateCode": "1", "plateNumber": "9753",
+                    "registeredTo": "SABIN PLASTIC IND. LLC", "expiryDate": "2027-11-16"},
+    }  # fmt: skip
+    r = client.post(f"{API}/assets", json=body, headers=as_hr)
+    assert r.status_code == 201, r.text
+    assert r.json()["status"] == "free"
+    # the group field must be one of the category's text fields
+    url = f"{API}/asset-categories/{cat['id']}"
+    assert client.patch(url, json={"groupField": "expiryDate"}, headers=as_hr).status_code == 422
+    assert client.patch(url, json={"groupField": ""}, headers=as_hr).json()["groupField"] == ""

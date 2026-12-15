@@ -125,6 +125,67 @@ def test_load_accommodation_sheet(db, emp) -> None:
              "people": [{"code": "SPW004", "room": "3"}, {"code": "SPV999", "room": "3", "name": "Amit Kumar"}],
              "others": [{"name": "Hitesh", "room": "3"}]}]  # fmt: skip
     first = svc.load(db, data)
-    assert first == {"places": 1, "people": 1, "others": 2, "not_found": ["SPV999"]}
+    assert first == {"places": 1, "people": 1, "others": 2, "not_found": ["SPV999"], "closed": []}
     again = svc.load(db, data)  # safe to run again: names replaced, nothing doubled
     assert again["places"] == 0 and again["others"] == 2
+
+
+def test_close_place_moves_everyone(client: TestClient, as_hr, as_manager, emp) -> None:
+    """S, 2026-12-15: Flat 310 is given back; everyone moves to Flat 201. The closed flat is kept as history and
+    leaves the lists, the renewal reminders and the place choices."""
+    end = str(today() + timedelta(days=20))
+    old = client.post(f"{API}/accommodations", json={"kind": "company", "name": "Flat 310", "tenancyEnd": end},
+                      headers=as_hr).json()  # fmt: skip
+    new = client.post(f"{API}/accommodations", json={"kind": "company", "name": "Flat 201"}, headers=as_hr).json()
+    e = emp("SPW004")
+    client.patch(f"{API}/employees/{e.id}", json={"accommodationId": old["id"]}, headers=as_hr)
+    client.post(f"{API}/accommodations/{old['id']}/others", json={"name": "Siva"}, headers=as_hr)
+    url = f"{API}/accommodations/{old['id']}/close"
+    assert client.post(url, json={"moveToId": new["id"]}, headers=as_manager).status_code == 403
+    assert client.post(url, json={}, headers=as_hr).status_code == 422  # people live here: say where they go
+    assert client.post(url, json={"moveToId": old["id"]}, headers=as_hr).status_code == 422
+    r = client.post(url, json={"moveToId": new["id"], "note": "Flat given back"}, headers=as_hr)
+    assert r.status_code == 200, r.text
+    closed = r.json()
+    assert closed["closedOn"] == str(today()) and closed["movedToName"] == "Flat 201" and closed["occupants"] == []
+    assert closed["tenancyLevel"] == "none"  # nothing to renew
+    got = client.get(f"{API}/accommodations/{new['id']}", headers=as_hr).json()
+    assert sorted(o["name"] for o in got["occupants"]) == sorted(["Siva", e.full_name])
+    # left out of the normal list, kept in the history
+    assert old["id"] not in [a["id"] for a in client.get(f"{API}/accommodations", headers=as_hr).json()]
+    full = client.get(f"{API}/accommodations", params={"include_closed": True}, headers=as_hr).json()
+    assert old["id"] in [a["id"] for a in full]
+    # nobody can be placed in a closed place
+    r = client.patch(f"{API}/employees/{e.id}", json={"accommodationId": old["id"]}, headers=as_hr)
+    assert r.status_code == 422
+    assert client.post(url, json={"moveToId": new["id"]}, headers=as_hr).status_code == 409
+    r = client.post(f"{API}/accommodations/{old['id']}/reopen", headers=as_hr)
+    assert r.status_code == 200 and r.json()["closedOn"] is None
+
+
+def test_place_people_and_move_between_rooms(client: TestClient, as_hr, as_manager, emp) -> None:
+    """S, 2026-12-15: "+" on a room adds an employee or a plain name (GAMA staff); names are dragged between rooms."""
+    acc = client.post(f"{API}/accommodations", json={"kind": "company", "name": "Acc 100"}, headers=as_hr).json()
+    acc = client.post(f"{API}/accommodations/{acc['id']}/rooms", json={"roomNo": "3", "beds": 1}, headers=as_hr).json()
+    acc = client.post(f"{API}/accommodations/{acc['id']}/rooms", json={"roomNo": "4", "beds": 4}, headers=as_hr).json()
+    r3, r4 = (x["id"] for x in acc["rooms"])
+    e = emp("SPW004")
+    url = f"{API}/accommodations/{acc['id']}/place"
+    body = {"kind": "employee", "id": e.id, "roomId": r3}
+    assert client.post(url, json=body, headers=as_manager).status_code == 403
+    got = client.post(url, json=body, headers=as_hr)
+    assert got.status_code == 200, got.text
+    assert [(o["empNo"], o["roomNo"]) for o in got.json()["occupants"]] == [("SPW004", "3")]
+    name = {"name": "Ramesh", "roomId": r3, "note": "GAMA"}
+    gama = client.post(f"{API}/accommodations/{acc['id']}/others", json=name, headers=as_hr).json()
+    other = next(o for o in gama["occupants"] if o["kind"] == "other")
+    assert gama["rooms"][0]["occupants"] == 2  # room 3 is over (1 bed)
+    # drag both to room 4
+    client.post(url, json={"kind": "other", "id": other["id"], "roomId": r4}, headers=as_hr)
+    got = client.post(url, json={"kind": "employee", "id": e.id, "roomId": r4}, headers=as_hr).json()
+    assert [x["occupants"] for x in got["rooms"]] == [0, 2]
+    # a room of another place is refused
+    flat = client.post(f"{API}/accommodations", json={"kind": "company", "name": "Flat 63"}, headers=as_hr).json()
+    bad = client.post(f"{API}/accommodations/{flat['id']}/place", json={"kind": "employee", "id": e.id, "roomId": r4},
+                      headers=as_hr)  # fmt: skip
+    assert bad.status_code == 422

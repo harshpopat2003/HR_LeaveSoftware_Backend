@@ -909,6 +909,8 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print(f"Accommodation: {placed}, {acc['others']} names not in the app.")  # noqa: T201
         if acc["not_found"]:
             print(f"Kept as names (not an active employee or open visit visa): {', '.join(acc['not_found'])}")  # noqa: T201
+        if acc.get("closed"):
+            print(f"Closed (people moved): {', '.join(acc['closed'])}")  # noqa: T201
     if licenses_added is not None:
         print(f"Loaded {licenses_added} trade licenses." if licenses_added else "Not loaded: licenses already exist.")  # noqa: T201
     if head is not None:
