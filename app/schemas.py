@@ -1638,6 +1638,13 @@ class OccupantOut(Camel):
     note: str = ""
 
 
+class RemoveOccupantIn(CamelIn):
+    """Take someone out of a place (S, 2026-12-16). A name not in the app is deleted."""
+
+    kind: Literal["employee", "visit_visa", "other"]
+    id: int
+
+
 class PlaceOccupantIn(CamelIn):
     """Put someone in a place and room (S, 2026-12-15: "+" on a room, and dragging a name to another room)."""
 

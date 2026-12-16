@@ -906,7 +906,7 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print(f"Admin login created. Username: admin  Password: {generated}  (shown once, change it after signing in)")  # noqa: T201
     if acc is not None:
         placed = f"{acc['places']} new places, {acc['people']} people placed"
-        print(f"Accommodation: {placed}, {acc['others']} names not in the app.")  # noqa: T201
+        print(f"Accommodation: {placed}, {acc['others']} names not in the app, {acc['removed']} taken out.")  # noqa: T201
         if acc["not_found"]:
             print(f"Kept as names (not an active employee or open visit visa): {', '.join(acc['not_found'])}")  # noqa: T201
         if acc.get("closed"):

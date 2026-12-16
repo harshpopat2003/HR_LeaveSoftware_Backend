@@ -125,7 +125,7 @@ def test_load_accommodation_sheet(db, emp) -> None:
              "people": [{"code": "SPW004", "room": "3"}, {"code": "SPV999", "room": "3", "name": "Amit Kumar"}],
              "others": [{"name": "Hitesh", "room": "3"}]}]  # fmt: skip
     first = svc.load(db, data)
-    assert first == {"places": 1, "people": 1, "others": 2, "not_found": ["SPV999"], "closed": []}
+    assert first == {"places": 1, "people": 1, "others": 2, "removed": 0, "not_found": ["SPV999"], "closed": []}
     again = svc.load(db, data)  # safe to run again: names replaced, nothing doubled
     assert again["places"] == 0 and again["others"] == 2
 
@@ -189,3 +189,20 @@ def test_place_people_and_move_between_rooms(client: TestClient, as_hr, as_manag
     bad = client.post(f"{API}/accommodations/{flat['id']}/place", json={"kind": "employee", "id": e.id, "roomId": r4},
                       headers=as_hr)  # fmt: skip
     assert bad.status_code == 422
+
+
+def test_remove_person_from_place(client: TestClient, as_hr, as_manager, emp) -> None:
+    """S, 2026-12-16: "Remove" next to a name takes an employee out of the place; a plain name is deleted."""
+    acc = client.post(f"{API}/accommodations", json={"kind": "company", "name": "Flat 401"}, headers=as_hr).json()
+    e = emp("SPW004")
+    client.post(f"{API}/accommodations/{acc['id']}/place", json={"kind": "employee", "id": e.id}, headers=as_hr)
+    acc = client.post(f"{API}/accommodations/{acc['id']}/others", json={"name": "Taksin"}, headers=as_hr).json()
+    other = next(o for o in acc["occupants"] if o["kind"] == "other")
+    url = f"{API}/accommodations/{acc['id']}/remove"
+    assert client.post(url, json={"kind": "employee", "id": e.id}, headers=as_manager).status_code == 403
+    got = client.post(url, json={"kind": "employee", "id": e.id}, headers=as_hr)
+    assert got.status_code == 200, got.text
+    assert [o["name"] for o in got.json()["occupants"]] == ["Taksin"]
+    assert client.post(url, json={"kind": "employee", "id": e.id}, headers=as_hr).status_code == 409
+    got = client.post(url, json={"kind": "other", "id": other["id"]}, headers=as_hr).json()
+    assert got["occupants"] == []

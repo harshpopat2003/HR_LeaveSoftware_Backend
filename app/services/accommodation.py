@@ -118,7 +118,7 @@ def load(db: Session, data: list[dict[str, Any]]) -> dict[str, Any]:
 
     from app.services import tenancy_files
 
-    done: dict[str, Any] = {"places": 0, "people": 0, "others": 0, "not_found": [], "closed": []}
+    done: dict[str, Any] = {"places": 0, "people": 0, "others": 0, "removed": 0, "not_found": [], "closed": []}
     moved_to: dict[str, str] = {}  # closed place -> where its people went
     for x in data:
         a = db.scalar(select(Accommodation).where(Accommodation.name == x["name"]))
@@ -159,6 +159,15 @@ def load(db: Session, data: list[dict[str, Any]]) -> dict[str, Any]:
 
         db.execute(delete(AccommodationOther).where(AccommodationOther.accommodation_id == a.id))
         others = list(x.get("others", []))
+        for code in x.get("remove", []):  # people the sheet no longer has here (S, 2026-12-16)
+            code = code.upper()
+            for row in (
+                db.scalar(select(Employee).where(func.upper(Employee.emp_no) == code)),
+                db.scalar(select(VisitVisa).where(func.upper(VisitVisa.code) == code)),
+            ):
+                if row is not None and row.accommodation_id == a.id:
+                    row.accommodation_id, row.accommodation_room_id = None, None
+                    done["removed"] += 1
         for pr in x.get("people", []):
             code = pr["code"].upper()
             e = db.scalar(select(Employee).where(func.upper(Employee.emp_no) == code, Employee.status == "active"))

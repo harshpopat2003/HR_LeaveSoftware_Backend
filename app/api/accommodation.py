@@ -370,6 +370,44 @@ def place_occupant(
     return _one(db, a)
 
 
+@router.post("/accommodations/{acc_id}/remove", response_model=S.AccommodationOut)
+def remove_occupant(
+    acc_id: int,
+    body: S.RemoveOccupantIn,
+    p: Principal = Depends(require("employees.edit")),
+    db: Session = Depends(get_db),
+) -> S.AccommodationOut:
+    """Takes someone out of this place (S, 2026-12-16: "Remove" next to a name). An employee or visit visa person
+    is left with no accommodation; a name not in the app is deleted."""
+    a = _get(db, acc_id)
+    person: Employee | VisitVisa | AccommodationOther | None
+    if body.kind == "employee":
+        person = db.get(Employee, body.id)
+    elif body.kind == "visit_visa":
+        person = db.get(VisitVisa, body.id)
+    else:
+        person = db.get(AccommodationOther, body.id)
+    if person is None:
+        raise not_found("Person")
+    if person.accommodation_id != a.id:
+        raise conflict("This person does not live here.")
+    if isinstance(person, AccommodationOther):
+        audit.record(db, p.id, "delete", "accommodation_other", person.id, before=audit.snap(person),
+                     label=f"{person.name} removed from {a.name}")  # fmt: skip
+        db.delete(person)
+    else:
+        who = f"{person.emp_no if isinstance(person, Employee) else person.code} {person.full_name}".strip()
+        audit.record(
+            db, p.id, "update", "accommodation", a.id,
+            before={"accommodation_id": a.id, "room_id": person.accommodation_room_id},
+            after={"accommodation_id": None, "room_id": None},
+            label=f"{who} removed from {a.name}",
+        )  # fmt: skip
+        person.accommodation_id, person.accommodation_room_id = None, None
+    db.commit()
+    return _one(db, a)
+
+
 # ---------------------------------------------------------------- people not in the app (S, 2026-12-14)
 @router.post("/accommodations/{acc_id}/others", response_model=S.AccommodationOut, status_code=201)
 def add_other(
