@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
-MAX_BYTES = 15 * 1024 * 1024  # one document or photo
+MAX_BYTES = 10 * 1024 * 1024  # one document or photo (S, 2026-12-16: 10 MB at most)
 PREVIEW_MAX_BYTES = 1024 * 1024  # the small preview the browser makes for a photo
 LINK_SECONDS = 300  # upload and open links work for 5 minutes
 REMOVE_HOURS = 24  # HR may remove a wrong upload within a day; the System Administrator at any time

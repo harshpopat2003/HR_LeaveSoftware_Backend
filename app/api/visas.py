@@ -90,16 +90,27 @@ def convert_visit_visa(
     return present.employee_out(e, today(), RulesCache(db), present.sees_private(p))
 
 
-@router.post("/visit-visas/{visit_id}/cancel", response_model=S.CancellationOut, status_code=201)
+@router.post("/visit-visas/{visit_id}/cancel", response_model=S.CancelVisitOut, status_code=201)
 def cancel_visit_visa(
     visit_id: int,
     body: S.CancelVisitVisaIn,
     p: Principal = Depends(require(MANAGE)),
     db: Session = Depends(get_db),
-) -> S.CancellationOut:
+) -> S.CancelVisitOut:
+    """Moves the visa to cancelled visas, or (S, 2026-12-16) makes it wait while the person's assets are handed
+    back; it moves on its own when the last hand-back is approved."""
     c = svc.cancel_visit(db, p, svc.get_visit(db, visit_id), body)
     db.commit()
-    return S.CancellationOut.model_validate(c)
+    return S.CancelVisitOut(cancelled=S.CancellationOut.model_validate(c) if c else None, waiting=c is None)
+
+
+@router.post("/visit-visas/{visit_id}/cancel/stop", response_model=S.VisitVisaOut)
+def stop_cancel_visit_visa(
+    visit_id: int, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
+) -> S.VisitVisaOut:
+    v = svc.stop_waiting_cancel(db, p, svc.get_visit(db, visit_id))
+    db.commit()
+    return svc.visit_out(v, today())
 
 
 # ---------------------------------------------------------------- employees

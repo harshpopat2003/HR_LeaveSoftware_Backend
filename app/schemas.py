@@ -1167,11 +1167,26 @@ class VisitVisaOut(Camel):
     accommodation_id: int | None = None
     accommodation_room_id: int | None = None
     place: "AccommodationBrief | None" = None  # where the person stays (open visas)
+    assets_held: int = 0  # company assets the person has now (S, 2026-12-16)
+    cancel_waiting: "CancelWaitingOut | None" = None  # visa cancel waiting for the assets to be handed back
+
+
+class CancelWaitingOut(Camel):
+    last_working_day: date | None = None
+    comments: str = ""
+    asked_on: date | None = None
 
 
 class CancelVisitVisaIn(CamelIn):
     last_working_day: date | None = None
     comments: str = Field("", max_length=2000)
+
+
+class CancelVisitOut(Camel):
+    """cancelled is set when the visa moved to cancelled visas; waiting when it waits for asset hand-backs."""
+
+    cancelled: "CancellationOut | None" = None
+    waiting: bool = False
 
 
 class CancelEmployeeIn(CamelIn):
@@ -1381,7 +1396,8 @@ class AssetPatch(CamelIn):
 
 
 class AssetGiveIn(CamelIn):
-    employee_id: int
+    employee_id: int | None = None
+    visit_visa_id: int | None = None  # or a visit visa person (S, 2026-12-16)
     on_date: date | None = None
     note: str = Field("", max_length=500)
     condition: str | None = Field(None, max_length=60)  # needed when the category takes photos
@@ -1422,8 +1438,9 @@ class HandBackOptions(Camel):
 class PersonRef(Camel):
     id: int
     ref: str  # random code for page addresses (no counting numbers in the address)
-    emp_no: str
+    emp_no: str  # employee number, or the SPV code of a visit visa person
     name: str
+    kind: Literal["employee", "visit_visa"] = "employee"  # S, 2026-12-16: visit visa people can hold assets
 
 
 class AssetFileOut(Camel):
@@ -1768,6 +1785,7 @@ UserOut.model_rebuild()
 SelfOverview.model_rebuild()
 SelfAssetOut.model_rebuild()
 VisitVisaOut.model_rebuild()
+CancelVisitOut.model_rebuild()
 
 
 # ---------------------------------------------------------------- uploaded documents (S, 2026-12-12)
@@ -2107,3 +2125,65 @@ class LicenseFileStartOut(Camel):
     file: LicenseFileOut
     upload: "UploadTargetOut"
     preview_upload: "UploadTargetOut | None"
+
+
+# ---------------------------------------------------------------- fill-in sheets (S, 2026-12-16)
+class SheetColumn(Camel):
+    key: str
+    label: str
+    kind: Literal["text", "date", "number", "choice"] = "text"
+    choices: list[str] = []
+    read_only: bool = False  # shown for reference, never read back
+    required: bool = False  # needed on a new row
+    hint: str = ""
+
+
+class SheetRow(Camel):
+    key: str
+    values: dict[str, str]
+    missing: list[str] = []  # columns that should be filled
+    locked: list[str] = []  # filled cells the sheet can't change (a renewal needs the new copy in the app)
+
+
+class SheetOut(Camel):
+    title: str
+    file_name: str
+    key_column: str
+    allow_new: bool
+    columns: list[SheetColumn]
+    rows: list[SheetRow]
+    rules: list[str]
+
+
+class SheetLineIn(CamelIn):
+    line: int = Field(ge=1)
+    values: dict[str, str | None]
+
+
+class SheetIn(CamelIn):
+    rows: list[SheetLineIn] = Field(max_length=5000)
+
+
+class SheetChange(Camel):
+    column: str
+    label: str
+    old: str
+    new: str
+
+
+class SheetResultRow(Camel):
+    line: int
+    key: str
+    name: str
+    action: Literal["update", "new", "error"]
+    changes: list[SheetChange] = []
+    errors: list[str] = []
+
+
+class SheetCheckOut(Camel):
+    applied: bool
+    updated: int
+    added: int
+    unchanged: int
+    errors: int
+    rows: list[SheetResultRow]

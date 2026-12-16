@@ -4,13 +4,16 @@ The flow:
 - a person arrives on a visit visa and is added to the visit visa list (code SPV###);
 - when their employment visa is done, HR makes them an employee: the visit visa record is marked
   'converted' and linked to the new employee;
-- or their visa is cancelled: the visit visa record is marked 'cancelled' and copied to the cancelled list;
+- or their visa is cancelled: the visit visa record is marked 'cancelled' and copied to the cancelled list.
+  S, 2026-12-16: someone who still has company assets first hands them back (each hand-back approved by a
+  manager); until the last one is approved the visa waits ("Waiting for asset return") and then moves on its own;
 - an employee whose visa is cancelled is marked 'left' and copied to the cancelled list with the
   last working day and the residence cancel date.
 """
 
 import re
 from datetime import date
+from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, object_session
@@ -18,7 +21,7 @@ from sqlalchemy.orm import Session, object_session
 from app import schemas as S
 from app.deps import Principal, ensure_company
 from app.errors import conflict, invalid, not_found
-from app.models import Cancellation, Employee, VisitVisa
+from app.models import Asset, AssetMovement, Cancellation, Employee, VisitVisa
 from app.services import accommodation, audit, files
 from app.services import employees as emp_svc
 
@@ -50,15 +53,28 @@ def remaining_days(v: VisitVisa, today: date) -> int | None:
     return (v.visa_expiry_date - today).days if v.visa_expiry_date else None
 
 
+def held_assets(db: Session, visit_id: int) -> list[Asset]:
+    """The company assets a visit visa person has now (S, 2026-12-16)."""
+    stmt = select(Asset).where(Asset.visit_visa_id == visit_id, Asset.status == "assigned").order_by(Asset.code)
+    return list(db.scalars(stmt))
+
+
 def visit_out(v: VisitVisa, today: date) -> S.VisitVisaOut:
     out = S.VisitVisaOut.model_validate(v)
+    sess = object_session(v)
+    if v.stage == "open" and sess is not None:
+        out.assets_held = len(held_assets(sess, v.id))
+    if v.cancel_waiting:
+        w = v.cancel_waiting
+        out.cancel_waiting = S.CancelWaitingOut(
+            last_working_day=w.get("last_working_day"), comments=w.get("comments", ""), asked_on=w.get("asked_on")
+        )
     out.remaining_days = remaining_days(v, today) if v.stage == "open" else None
     if v.stage == "open":
         out.place = accommodation.place_brief(v.accommodation, v.accommodation_room, today)
     else:
         out.accommodation_id = out.accommodation_room_id = None
     if v.employee_id:
-        sess = object_session(v)
         e = sess.get(Employee, v.employee_id) if sess else None
         out.employee_ref = e.ref if e else None
     return out
@@ -94,6 +110,11 @@ def _check_open(v: VisitVisa) -> None:
     if v.stage != "open":
         what = "made an employee" if v.stage == "converted" else "cancelled"
         raise conflict(f"{v.full_name} has already been {what}.")
+
+
+def _check_not_leaving(v: VisitVisa) -> None:
+    if v.cancel_waiting:
+        raise conflict(f"{v.full_name}'s visa is being cancelled (waiting for asset return). Stop the cancel first.")
 
 
 def create_visit(db: Session, p: Principal, body: S.VisitVisaIn) -> VisitVisa:
@@ -137,6 +158,8 @@ def save_joining_form(db: Session, p: Principal, v: VisitVisa, body: S.JoiningFo
 
 def delete_visit(db: Session, p: Principal, v: VisitVisa) -> None:
     _check_open(v)
+    if held_assets(db, v.id):
+        raise conflict(f"{v.full_name} has company assets. Get them handed back first.")
     audit.record(db, p.id, "delete", "visit_visa", v.id, before=audit.snap(v))
     db.delete(v)
     db.flush()
@@ -146,11 +169,18 @@ def convert(db: Session, p: Principal, v: VisitVisa, body: S.EmployeeCreate) -> 
     """Make the visit visa person an employee. The employee details come from the form, which starts
     from the visit visa details."""
     _check_open(v)
+    _check_not_leaving(v)
     e = emp_svc.create(db, p, body)
     if e.accommodation_id is None and v.accommodation_id is not None:
         # where the person stays moves to the employee (S, 2026-12-14), unless the form placed them elsewhere
         e.accommodation_id, e.accommodation_room_id = v.accommodation_id, v.accommodation_room_id
     v.accommodation_id = v.accommodation_room_id = None
+    # the assets they have move to the employee too, and so do hand-backs waiting for approval (S, 2026-12-16)
+    for a in held_assets(db, v.id):
+        a.visit_visa_id, a.employee_id = None, e.id
+    for m in db.scalars(select(AssetMovement).where(AssetMovement.from_visit_visa_id == v.id,
+                                                    AssetMovement.status == "pending")):  # fmt: skip
+        m.from_visit_visa_id, m.from_employee_id = None, e.id
     v.stage, v.employee_id, v.updated_by = "converted", e.id, p.id
     files.move_to_employee(db, v.id, e.id)
     db.flush()
@@ -158,8 +188,56 @@ def convert(db: Session, p: Principal, v: VisitVisa, body: S.EmployeeCreate) -> 
     return e
 
 
-def cancel_visit(db: Session, p: Principal, v: VisitVisa, body: S.CancelVisitVisaIn) -> Cancellation:
+def cancel_visit(db: Session, p: Principal, v: VisitVisa, body: S.CancelVisitVisaIn) -> Cancellation | None:
+    """Cancels a visit visa. Someone who still has company assets must have a hand-back asked for each one;
+    the visa then waits (None is returned) and moves to cancelled visas when the last hand-back is approved."""
     _check_open(v)
+    _check_not_leaving(v)
+    held = held_assets(db, v.id)
+    if held:
+        waiting = {m.asset_id for m in db.scalars(select(AssetMovement).where(
+            AssetMovement.asset_id.in_([a.id for a in held]), AssetMovement.status == "pending",
+            AssetMovement.kind == "returned"))}  # fmt: skip
+        missing = [a.code for a in held if a.id not in waiting]
+        if missing:
+            raise conflict(f"Ask for the hand back of {', '.join(missing)} first.", {"assets": missing})
+        v.cancel_waiting = {
+            "last_working_day": body.last_working_day.isoformat() if body.last_working_day else None,
+            "comments": body.comments, "asked_on": date.today().isoformat(), "by": p.id,
+        }  # fmt: skip
+        v.updated_by = p.id
+        db.flush()
+        audit.record(db, p.id, "update", "visit_visa", v.id, after={"cancel_waiting": v.cancel_waiting},
+                     label=f"{v.code} {v.full_name}: visa cancel waiting for asset return")  # fmt: skip
+        return None
+    return _cancel(db, p, v, body)
+
+
+def finish_waiting_cancel(db: Session, p: Principal, visit_id: int | None) -> Cancellation | None:
+    """After a hand-back is approved: a visa waiting to be cancelled moves on once nothing is left with them."""
+    v = db.get(VisitVisa, visit_id) if visit_id else None
+    if v is None or v.stage != "open" or not v.cancel_waiting or held_assets(db, v.id):
+        return None
+    w: dict[str, Any] = v.cancel_waiting
+    body = S.CancelVisitVisaIn(last_working_day=w.get("last_working_day"), comments=w.get("comments", ""))
+    v.cancel_waiting = None
+    return _cancel(db, p, v, body)
+
+
+def stop_waiting_cancel(db: Session, p: Principal, v: VisitVisa) -> VisitVisa:
+    """Stops a cancel that waits for assets (the person stays on the visit visa list). Hand-backs already
+    asked for stay as they are."""
+    if not v.cancel_waiting:
+        raise conflict("This visa is not waiting to be cancelled.")
+    before = {"cancel_waiting": v.cancel_waiting}
+    v.cancel_waiting, v.updated_by = None, p.id
+    db.flush()
+    audit.record(db, p.id, "update", "visit_visa", v.id, before=before, after={"cancel_waiting": None},
+                 label=f"{v.code} {v.full_name}: visa cancel stopped")  # fmt: skip
+    return v
+
+
+def _cancel(db: Session, p: Principal, v: VisitVisa, body: S.CancelVisitVisaIn) -> Cancellation:
     c = Cancellation(
         source="visit_visa",
         visit_visa_id=v.id,

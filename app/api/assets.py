@@ -20,9 +20,9 @@ from app import schemas as S
 from app.db import get_db
 from app.deps import Principal, current_principal, require
 from app.errors import conflict, forbidden, invalid, not_found
-from app.models import Asset, AssetCategory, AssetCategoryApprover, AssetMovement, Employee, Role
+from app.models import Asset, AssetCategory, AssetCategoryApprover, AssetMovement, Employee, Role, VisitVisa
 from app.rules import file_rules as F
-from app.services import asset_files, audit, employees, refs
+from app.services import asset_files, audit, employees, refs, visas
 
 router = APIRouter(tags=["assets"])
 
@@ -37,6 +37,30 @@ def _person(e: Employee | None) -> S.PersonRef | None:
 def _people(db: Session, ids: set[int | None]) -> dict[int, Employee]:
     ids2 = {i for i in ids if i}
     return {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_(ids2)))} if ids2 else {}
+
+
+def _visas(db: Session, ids: set[int | None]) -> dict[int, S.PersonRef]:
+    """Visit visa people holding or handing over assets (S, 2026-12-16), shown like employees."""
+    ids2 = {i for i in ids if i}
+    rows = list(db.scalars(select(VisitVisa).where(VisitVisa.id.in_(ids2)))) if ids2 else []
+    return {v.id: S.PersonRef(id=v.id, ref=v.ref, emp_no=v.code, name=v.full_name, kind="visit_visa") for v in rows}
+
+
+def _who(
+    people: dict[int, Employee], visas: dict[int, S.PersonRef], emp: int | None, visa: int | None
+) -> S.PersonRef | None:
+    if emp:
+        return _person(people.get(emp))
+    return visas.get(visa) if visa else None
+
+
+def _open_visa(db: Session, visit_id: int) -> VisitVisa:
+    v = db.get(VisitVisa, visit_id)
+    if v is None or v.stage != "open":
+        raise invalid("Choose someone on the visit visa list.", {"field": "visitVisaId"})
+    if v.cancel_waiting:
+        raise conflict(f"{v.full_name}'s visa is being cancelled.")
+    return v
 
 
 def _key(label: str) -> str:
@@ -162,6 +186,7 @@ def _outcome(m: AssetMovement) -> str:
 
 def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = None) -> list[S.AssetMoveOut]:
     people = _people(db, {m.from_employee_id for m in moves} | {m.to_employee_id for m in moves})
+    visas = _visas(db, {m.from_visit_visa_id for m in moves} | {m.to_visit_visa_id for m in moves})
     users = employees.user_names(db, {m.created_by for m in moves} | {m.decided_by for m in moves})
     assets = {a.id: a for a in db.scalars(select(Asset).where(Asset.id.in_({m.asset_id for m in moves if m.asset_id})))}
     cat_rows = {c.id: c for c in db.scalars(select(AssetCategory))}
@@ -181,8 +206,8 @@ def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = Non
                 category_name=cats.get(m.category_id, ""),
                 kind=m.kind,
                 status=m.status,
-                from_employee=_person(people.get(m.from_employee_id)) if m.from_employee_id else None,
-                to_employee=_person(people.get(m.to_employee_id)) if m.to_employee_id else None,
+                from_employee=_who(people, visas, m.from_employee_id, m.from_visit_visa_id),
+                to_employee=_who(people, visas, m.to_employee_id, m.to_visit_visa_id),
                 on_date=m.on_date,
                 quantity=m.quantity,
                 note=m.note,
@@ -202,6 +227,7 @@ def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = Non
 
 def _asset_out(db: Session, assets: list[Asset], p: Principal | None = None) -> list[S.AssetOut]:
     people = _people(db, {a.employee_id for a in assets})
+    visas = _visas(db, {a.visit_visa_id for a in assets})
     cat_rows = {c.id: c for c in db.scalars(select(AssetCategory))}
     cats = {k: c.name for k, c in cat_rows.items()}
     ids = [a.id for a in assets]
@@ -220,7 +246,7 @@ def _asset_out(db: Session, assets: list[Asset], p: Principal | None = None) -> 
             name=a.name,
             details=a.details,
             status=a.status,
-            employee=_person(people.get(a.employee_id)) if a.employee_id else None,
+            employee=_who(people, visas, a.employee_id, a.visit_visa_id),
             holder_name=a.holder_name,
             assigned_on=a.assigned_on,
             notes=a.notes,
@@ -409,6 +435,8 @@ def give_from_stock(
         raise invalid("Only stock categories are given out from the store count.")
     if c.stock_count < 1:
         raise invalid(f"No {c.name.lower()} left in stock. Add stock first.")
+    if body.employee_id is None:
+        raise invalid("Choose the employee.", {"field": "employeeId"})
     e = employees.get(db, p, body.employee_id)
     on = body.on_date or clock.today()
     c.stock_count -= 1
@@ -429,6 +457,7 @@ def give_from_stock(
 def list_assets(
     category_id: int | None = None,
     employee_id: int | None = None,
+    visit_visa_id: int | None = None,
     status: str | None = Query(None, pattern="^(free|assigned|returned|retired|current)$"),
     p: Principal = Depends(require("assets.view")),
     db: Session = Depends(get_db),
@@ -439,6 +468,8 @@ def list_assets(
         q = q.where(Asset.category_id == category_id)
     if employee_id is not None:
         q = q.where(Asset.employee_id == employee_id)
+    if visit_visa_id is not None:
+        q = q.where(Asset.visit_visa_id == visit_visa_id)
     if status == "current":
         q = q.where(Asset.status.in_(("free", "assigned")))
     elif status:
@@ -507,15 +538,13 @@ def update_asset(
         for d in c.doc_slots:  # S, 2026-12-12: a renewed date comes with the new scan, through Renew
             k = d.get("expiry_field")
             if k and a.details.get(k) and str(body.details.get(k, a.details[k]) or "") != str(a.details[k]):
-                raise invalid(
-                    f"Renew or update the {d['label']} under Documents to change this date.", {"field": k}
-                )
+                raise invalid(f"Renew or update the {d['label']} under Documents to change this date.", {"field": k})
         kept = {k: v for k, v in a.details.items() if k not in {f["key"] for f in c.fields}}  # fields removed since
         a.details = {**kept, **_clean_details(c, body.details)}
     if body.notes is not None:
         a.notes = body.notes
     if body.holder_name is not None and body.holder_name.strip() != a.holder_name:
-        if a.employee_id is not None or a.status not in ("free", "assigned"):
+        if a.employee_id is not None or a.visit_visa_id is not None or a.status not in ("free", "assigned"):
             raise conflict("Only a free asset, or one not with an employee, can be given to someone outside.")
         a.holder_name = body.holder_name.strip()
         a.status = "assigned" if a.holder_name else "free"
@@ -531,11 +560,15 @@ def update_asset(
 def give_asset(
     asset_id: int, body: S.AssetGiveIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.AssetOut:
-    """Gives a free asset to an employee (no approval needed: nobody had it)."""
+    """Gives a free asset to an employee or a visit visa person (no approval needed: nobody had it)."""
     a = _asset(db, asset_id)
     if a.status != "free":
         raise conflict("Only a free asset can be given out. Ask for a transfer instead.")
-    e = employees.get(db, p, body.employee_id)
+    if (body.employee_id is None) == (body.visit_visa_id is None):
+        raise invalid("Choose the employee or the visit visa person.", {"field": "employeeId"})
+    if body.visit_visa_id is not None:
+        return _give_to_visa(db, p, a, body, _open_visa(db, body.visit_visa_id))
+    e = employees.get(db, p, body.employee_id or 0)
     cat = db.get(AssetCategory, a.category_id)
     condition = asset_files.check_condition(body.condition, bool(cat and cat.photo_slots))
     photos = asset_files.take_photos(db, p, a, body.photo_ids, "assigned", condition)
@@ -560,6 +593,21 @@ def give_asset(
     return _asset_out(db, [a], p)[0]
 
 
+def _give_to_visa(db: Session, p: Principal, a: Asset, body: S.AssetGiveIn, v: VisitVisa) -> S.AssetOut:
+    cat = db.get(AssetCategory, a.category_id)
+    condition = asset_files.check_condition(body.condition, bool(cat and cat.photo_slots))
+    photos = asset_files.take_photos(db, p, a, body.photo_ids, "assigned", condition)
+    on = body.on_date or clock.today()
+    a.status, a.visit_visa_id, a.assigned_on, a.updated_by = "assigned", v.id, on, p.id
+    gm = _move(db, p, asset_id=a.id, category_id=a.category_id, kind="assigned", to_visit_visa_id=v.id, on_date=on,
+               note=body.note)  # fmt: skip
+    gm.condition = condition
+    asset_files.attach(photos, gm.id)
+    audit.record(db, p.id, "update", "asset", a.id, None, label=f"Asset {_label(a)} given to {v.code} {v.full_name}")
+    db.commit()
+    return _asset_out(db, [a], p)[0]
+
+
 @router.post("/assets/{asset_id}/requests", response_model=S.AssetMoveOut, status_code=201)
 def request_move(
     asset_id: int,
@@ -569,7 +617,7 @@ def request_move(
 ) -> S.AssetMoveOut:
     """Asks for a return (hand back) or a transfer to another employee. A manager approves it."""
     a = _asset(db, asset_id)
-    if a.status != "assigned" or a.employee_id is None:
+    if a.status != "assigned" or (a.employee_id is None and a.visit_visa_id is None):
         raise conflict("Only an asset that someone has can be handed back or transferred.")
     if _pending(db, a.id):
         raise conflict("This asset already has a hand-over waiting for approval.")
@@ -585,7 +633,8 @@ def request_move(
     photos = asset_files.take_photos(db, p, a, body.photo_ids, body.kind, condition)
     m = _move(
         db, p, asset_id=a.id, category_id=a.category_id, kind=body.kind, status="pending",
-        from_employee_id=a.employee_id, to_employee_id=to_id, on_date=body.on_date or clock.today(), note=body.note,
+        from_employee_id=a.employee_id, from_visit_visa_id=a.visit_visa_id, to_employee_id=to_id,
+        on_date=body.on_date or clock.today(), note=body.note,
     )  # fmt: skip
     m.condition = condition
     asset_files.attach(photos, m.id)
@@ -679,22 +728,25 @@ def approve_request(
 ) -> S.AssetMoveOut:
     m, a = _decide(db, p, move_id)
     _check_approver(db, p, m)
-    if a.employee_id != m.from_employee_id:
+    if a.employee_id != m.from_employee_id or a.visit_visa_id != m.from_visit_visa_id:
         raise conflict("The asset has changed hands since this was asked for. Reject it and ask again.")
     if m.kind == "returned":
         c = _category(db, a.category_id)
         if c.kind == "stock":
-            a.status, a.employee_id = "returned", None
+            a.status, a.employee_id, a.visit_visa_id = "returned", None, None
             c.stock_count += 1
         else:
-            a.status, a.employee_id = "free", None
+            a.status, a.employee_id, a.visit_visa_id = "free", None, None
         a.assigned_on = None
     else:
-        a.employee_id, a.assigned_on = m.to_employee_id, m.on_date
+        a.employee_id, a.visit_visa_id, a.assigned_on = m.to_employee_id, None, m.on_date
     a.updated_by = p.id
     m.status, m.decided_by, m.decided_at, m.decision_note = "approved", p.id, clock.now_utc(), body.note
     what = "return" if m.kind == "returned" else "transfer"
     audit.record(db, p.id, "approve", "asset_movement", m.id, None, label=f"Asset {_label(a)}: {what} approved")
+    db.flush()
+    # S, 2026-12-16: a visit visa waiting to be cancelled moves to cancelled visas once everything is back
+    visas.finish_waiting_cancel(db, p, m.from_visit_visa_id)
     db.commit()
     return _move_out(db, [m], p)[0]
 

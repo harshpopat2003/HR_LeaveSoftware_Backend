@@ -573,6 +573,9 @@ class VisitVisa(Tracked, Base):
     )
     accommodation: Mapped["Accommodation | None"] = relationship(lazy="joined")
     accommodation_room: Mapped["AccommodationRoom | None"] = relationship(lazy="joined")
+    # S, 2026-12-16: the cancel form, kept while the person's assets wait to be handed back (null = not waiting).
+    # When the last hand-back is approved, the visa moves to cancelled visas with these details.
+    cancel_waiting: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class Cancellation(Tracked, Base):
@@ -674,11 +677,15 @@ class Asset(Tracked, Base):
     __table_args__ = (
         CheckConstraint(_in("status", ASSET_STATUSES), name="ck_assets_status"),
         CheckConstraint(
-            "(status = 'assigned') = (employee_id IS NOT NULL OR holder_name <> '')", name="ck_assets_holder"
+            "(status = 'assigned') = (employee_id IS NOT NULL OR visit_visa_id IS NOT NULL OR holder_name <> '')",
+            name="ck_assets_holder",
         ),
-        CheckConstraint("employee_id IS NULL OR holder_name = ''", name="ck_assets_one_holder"),
+        CheckConstraint(
+            "num_nonnulls(employee_id, visit_visa_id, NULLIF(holder_name, '')) <= 1", name="ck_assets_one_holder"
+        ),
         Index("ix_assets_category", "category_id"),
         Index("ix_assets_employee", "employee_id"),
+        Index("ix_assets_visit_visa", "visit_visa_id"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     ref: Mapped[str] = mapped_column(String(16), unique=True, nullable=False, default=new_ref)
@@ -690,6 +697,10 @@ class Asset(Tracked, Base):
     details: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="free")
     employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="RESTRICT"))
+    # a visit visa person who has it (S, 2026-12-16); moves to the employee when they are made an employee
+    visit_visa_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("visit_visas.id", ondelete="RESTRICT", name="fk_assets_visit_visa")
+    )
     # allocated to someone who is not an employee, e.g. "Self (personal, private): Sachin Gadoya"
     holder_name: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
     assigned_on: Mapped[date | None] = mapped_column(Date)
@@ -716,6 +727,12 @@ class AssetMovement(Tracked, Base):
     status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="done")
     from_employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="SET NULL"))
     to_employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="SET NULL"))
+    from_visit_visa_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("visit_visas.id", ondelete="SET NULL", name="fk_asset_movements_from_visit_visa_id")
+    )
+    to_visit_visa_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("visit_visas.id", ondelete="SET NULL", name="fk_asset_movements_to_visit_visa_id")
+    )
     on_date: Mapped[date] = mapped_column(Date, nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")  # stock changes only
     note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")

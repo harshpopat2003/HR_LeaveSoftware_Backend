@@ -81,7 +81,8 @@ def test_cancel_visit_visa(client: TestClient, as_hr: dict[str, str], db: Sessio
     v = _visit(client, as_hr, comments="Did not pass medical")
     r = client.post(f"{V}/{v['id']}/cancel", json={"comments": "Went home"}, headers=as_hr)
     assert r.status_code == 201, r.text
-    c = r.json()
+    assert r.json()["waiting"] is False
+    c = r.json()["cancelled"]
     assert c["source"] == "visit_visa" and c["empCode"] == "SPV001" and c["fullName"] == "Amarjit Singh"
     assert c["visaInDate"] == "2026-10-10" and c["visaExpiry"] == "2026-12-16" and c["visaStatus"] == "visit_visa"
     assert c["comments"] == "Did not pass medical\nWent home"

@@ -95,7 +95,13 @@ def test_admin_links_a_login_to_an_employee(client: TestClient, db: Session, as_
     assert r.status_code == 422 and r.json()["error"]["details"]["field"] == "employeeId"
     r = client.post(f"{API}/users", json=body | {"employeeId": e.id}, headers=as_admin)
     assert r.status_code == 201, r.text
-    assert r.json()["employee"] == {"id": e.id, "ref": e.ref, "empNo": "SPE156", "name": e.full_name}
+    assert r.json()["employee"] == {
+        "id": e.id,
+        "ref": e.ref,
+        "empNo": "SPE156",
+        "name": e.full_name,
+        "kind": "employee",
+    }
     again = body | {"username": "spe156b", "employeeId": e.id}
     assert client.post(f"{API}/users", json=again, headers=as_admin).status_code == 409  # one login per employee
     # another role is not linked to an employee
