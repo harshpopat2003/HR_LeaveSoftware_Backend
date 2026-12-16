@@ -269,6 +269,9 @@ def add_room(
         beds=body.beds,
         in_charge=body.in_charge.strip(),
         in_charge_phone=body.in_charge_phone.strip(),
+        label=body.label.strip(),
+        notes=body.notes.strip(),
+        count_beds=body.count_beds,
         created_by=p.id,
         updated_by=p.id,
     )
@@ -292,9 +295,11 @@ def update_room(
         r.room_no = changes["room_no"].strip()
     if "beds" in changes:
         r.beds = changes["beds"]
-    for k in ("in_charge", "in_charge_phone"):
+    for k in ("in_charge", "in_charge_phone", "label", "notes"):
         if changes.get(k) is not None:
             setattr(r, k, changes[k].strip())
+    if changes.get("count_beds") is not None:
+        r.count_beds = changes["count_beds"]
     r.updated_by = p.id
     _flush(db, "That room number is already there.")
     audit.record(db, p.id, "update", "accommodation_room", r.id, before=before, after=audit.snap(r))

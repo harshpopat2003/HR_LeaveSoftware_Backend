@@ -89,7 +89,7 @@ def out(
     for o in occupants:
         if o.room_id in count:
             count[o.room_id] += 1
-    beds = [r.beds for r in a.rooms]
+    beds = [r.beds for r in a.rooms if r.count_beds]
     if not a.rooms:
         beds = [a.beds] if a.beds else []
     return S.AccommodationOut(
@@ -100,7 +100,7 @@ def out(
         rooms=[
             S.RoomOut(
                 id=r.id, room_no=r.room_no, beds=r.beds, occupants=count[r.id], in_charge=r.in_charge,
-                in_charge_phone=r.in_charge_phone,
+                in_charge_phone=r.in_charge_phone, label=r.label, notes=r.notes, count_beds=r.count_beds,
             )  # fmt: skip
             for r in sorted(a.rooms, key=_room_order)
         ],
@@ -148,9 +148,16 @@ def load(db: Session, data: list[dict[str, Any]]) -> dict[str, Any]:
                 db.add(room)
                 rooms[r["room_no"]] = room
             room = rooms[r["room_no"]]
-            if room.beds is None:
+            if "beds_set" in r:  # S gave the beds again (S, 2026-12-16): the file wins
+                room.beds = r["beds_set"] or None
+            elif room.beds is None:
                 room.beds = r.get("beds") or None
-            if r.get("in_charge") and not room.in_charge:
+            for k in ("label", "notes", "count_beds"):
+                if k in r:
+                    setattr(room, k, r[k])
+            if "in_charge_set" in r:
+                room.in_charge, room.in_charge_phone = r["in_charge_set"]
+            elif r.get("in_charge") and not room.in_charge:
                 room.in_charge, room.in_charge_phone = r["in_charge"], r.get("in_charge_phone", "")
         db.flush()
 

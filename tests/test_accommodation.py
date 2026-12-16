@@ -206,3 +206,19 @@ def test_remove_person_from_place(client: TestClient, as_hr, as_manager, emp) ->
     assert client.post(url, json={"kind": "employee", "id": e.id}, headers=as_hr).status_code == 409
     got = client.post(url, json={"kind": "other", "id": other["id"]}, headers=as_hr).json()
     assert got["occupants"] == []
+
+
+def test_room_name_note_and_uncounted_beds(client: TestClient, as_hr) -> None:
+    """S, 2026-12-16: room 8 is the kitchen; GAMA rooms' beds are not counted in the place's beds."""
+    acc = client.post(f"{API}/accommodations", json={"kind": "company", "name": "Acc 100"}, headers=as_hr).json()
+    body = {"roomNo": "7", "beds": 5, "notes": "Sasidharan Gopalan has a single bed."}
+    acc = client.post(f"{API}/accommodations/{acc['id']}/rooms", json=body, headers=as_hr).json()
+    gama = {"roomNo": "20", "beds": 6, "countBeds": False}
+    acc = client.post(f"{API}/accommodations/{acc['id']}/rooms", json=gama, headers=as_hr).json()
+    assert acc["beds"] == 5  # room 20 is not counted
+    r20 = acc["rooms"][1]
+    got = client.patch(f"{API}/accommodation-rooms/{r20['id']}", json={"label": "GAMA room"}, headers=as_hr).json()
+    assert [(r["roomNo"], r["label"], r["countBeds"], r["notes"]) for r in got["rooms"]] == [
+        ("7", "", True, "Sasidharan Gopalan has a single bed."),
+        ("20", "GAMA room", False, ""),
+    ]

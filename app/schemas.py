@@ -1606,6 +1606,9 @@ class RoomIn(CamelIn):
     beds: int | None = Field(None, ge=1, le=50)
     in_charge: str = Field("", max_length=120)
     in_charge_phone: str = Field("", max_length=40)
+    label: str = Field("", max_length=40)
+    notes: str = Field("", max_length=300)
+    count_beds: bool = True
 
 
 class RoomPatch(CamelIn):
@@ -1613,6 +1616,9 @@ class RoomPatch(CamelIn):
     beds: int | None = Field(None, ge=1, le=50)
     in_charge: str | None = Field(None, max_length=120)
     in_charge_phone: str | None = Field(None, max_length=40)
+    label: str | None = Field(None, max_length=40)
+    notes: str | None = Field(None, max_length=300)
+    count_beds: bool | None = None
 
 
 class RoomOut(Camel):
@@ -1622,6 +1628,9 @@ class RoomOut(Camel):
     occupants: int
     in_charge: str = ""
     in_charge_phone: str = ""
+    label: str = ""  # Kitchen, Guest room (S, 2026-12-16)
+    notes: str = ""
+    count_beds: bool = True  # False: a GAMA room, its beds are not counted
 
 
 class OccupantOut(Camel):

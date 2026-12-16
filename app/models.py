@@ -973,6 +973,11 @@ class AccommodationRoom(Tracked, Base):
     beds: Mapped[int | None] = mapped_column(Integer)  # S will give the beds per room later
     in_charge: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")  # room in-charge
     in_charge_phone: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")  # WhatsApp
+    # S, 2026-12-16: a name (Kitchen, Guest room), a note (e.g. who has a single bed), and GAMA rooms whose beds
+    # are not counted (only our few people there are tracked)
+    label: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
+    notes: Mapped[str] = mapped_column(String(300), nullable=False, server_default="")
+    count_beds: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     accommodation: Mapped[Accommodation] = relationship(back_populates="rooms")
 
 
