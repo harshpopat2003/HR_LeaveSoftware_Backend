@@ -166,6 +166,7 @@ def update(db: Session, p: Principal, e: Employee, body: S.EmployeePatch) -> Emp
         "joining_date",
         "status",
         "leave_salary_eligible",
+        "country",
     ):
         if k in changes and changes[k] is None:
             raise invalid(f"{k} cannot be empty.", {"field": k})

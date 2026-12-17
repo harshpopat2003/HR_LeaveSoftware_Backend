@@ -5,6 +5,7 @@ from app import schemas as S
 from app.clock import today
 from app.db import get_db
 from app.deps import PageParams, Principal, paging, require, scope
+from app.rules import leave_rules as R
 from app.services import employees as svc
 from app.services import facts, present
 from app.services.rules import RulesCache
@@ -32,6 +33,17 @@ def list_employees(
         total=total,
         page=pp.page,
         size=pp.size,
+    )
+
+
+@router.get("/options", response_model=S.EmployeeOptions)
+def employee_options(_: Principal = Depends(require("employees.view"))) -> S.EmployeeOptions:
+    """Countries people work in (S, 2026-12-17)."""
+    return S.EmployeeOptions(
+        countries=[
+            S.CountryOption(code=c, label=label, id_card=R.ID_CARD[c], uae_papers=R.uae_papers(c))
+            for c, label in R.COUNTRIES.items()
+        ]
     )
 
 

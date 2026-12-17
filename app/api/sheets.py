@@ -1,7 +1,7 @@
 """Fill-in sheets (S, 2026-12-16): download a sheet, fill it in Excel, upload it, check, apply.
 See services/sheets.py for the rules."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app import schemas as S
@@ -16,10 +16,13 @@ router = APIRouter(prefix="/sheets", tags=["sheets"])
 def employee_sheet(
     only_missing: bool = False,
     company_id: int | None = None,
+    country: str | None = Query(None, max_length=10),
+    division: str | None = Query(None, max_length=40),
+    company: str | None = Query(None, max_length=100),
     p: Principal = Depends(require("employees.edit")),
     db: Session = Depends(get_db),
 ) -> S.SheetOut:
-    return sheets.employee_sheet(db, p, only_missing, company_id)
+    return sheets.employee_sheet(db, p, only_missing, company_id, country, division, company)
 
 
 @router.post("/employees/check", response_model=S.SheetCheckOut)

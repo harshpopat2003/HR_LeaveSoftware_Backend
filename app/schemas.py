@@ -17,6 +17,9 @@ EmployeeStatus = Literal["active", "inactive", "left"]
 LeaveStatus = Literal["pending", "approved", "rejected", "cancelled"]
 
 
+Country = Literal["UAE", "KSA", "QATAR"]  # rules.COUNTRIES
+
+
 class Camel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, from_attributes=True)
 
@@ -284,6 +287,7 @@ class EmployeeBase(CamelIn):
     food_preference: str = Field("", max_length=20)
     marital_status: str = Field("", max_length=20)
     branch: str = Field("", max_length=60)
+    country: Country = "UAE"
     bank_mode: str = Field("", max_length=20)
     bank_name: str = Field("", max_length=100)
     bank_iban: str = Field("", max_length=40)
@@ -365,6 +369,7 @@ class EmployeePatch(CamelIn):
     food_preference: str | None = Field(None, max_length=20)
     marital_status: str | None = Field(None, max_length=20)
     branch: str | None = Field(None, max_length=60)
+    country: Country | None = None
     bank_mode: str | None = Field(None, max_length=20)
     bank_name: str | None = Field(None, max_length=100)
     bank_iban: str | None = Field(None, max_length=40)
@@ -426,6 +431,7 @@ class EmployeeOut(Camel):
     food_preference: str
     marital_status: str
     branch: str
+    country: str
     bank_mode: str  # bank fields: empty for users who may not see them (only Admin and HR do)
     bank_name: str
     bank_iban: str
@@ -2187,3 +2193,14 @@ class SheetCheckOut(Camel):
     unchanged: int
     errors: int
     rows: list[SheetResultRow]
+
+
+class CountryOption(Camel):
+    code: str
+    label: str
+    id_card: str  # the national ID card's name there (kept in the Emirates ID slot)
+    uae_papers: bool  # residence visa, labour card, visa file number and person code apply
+
+
+class EmployeeOptions(Camel):
+    countries: list[CountryOption]

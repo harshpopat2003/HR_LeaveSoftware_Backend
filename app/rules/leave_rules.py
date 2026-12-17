@@ -418,12 +418,28 @@ NO_LEAVE_SALARY = ("SPE001", "SPE003")
 
 
 def is_emirati(nationality: str, division: str) -> bool:
+    """A local of the country they work in: Emirati in the UAE; Saudi nationals (division SAUDIS) in KSA too
+    (S, 2026-12-17: the Saudi locals are kept like the Emirati staff)."""
     n = nationality.strip().upper()
-    return n.startswith("EMIRATI") or n.startswith("UAE") or division.strip().upper() == "EMIRATI"
+    d = division.strip().upper()
+    return n.startswith(("EMIRATI", "UAE", "SAUDI")) or d in ("EMIRATI", "SAUDIS")
 
 
 def leave_salary_by_default(emp_no: str, nationality: str, division: str) -> bool:
     return emp_no.strip().upper() not in NO_LEAVE_SALARY and not is_emirati(nationality, division)
+
+
+# ---------------------------------------------------------------- countries (S, 2026-12-17)
+# The country an employee works in. UAE is the main company; KSA and Qatar staff come from their own master list.
+COUNTRIES = {"UAE": "UAE", "KSA": "Saudi Arabia", "QATAR": "Qatar"}
+HOME_COUNTRY = "UAE"
+# the national ID card each country issues; kept in the 'emirates_id' document slot
+ID_CARD = {"UAE": "Emirates ID", "KSA": "Iqama (KSA ID)", "QATAR": "Qatar ID"}
+
+
+def uae_papers(country: str) -> bool:
+    """UAE residence visa, work permit (labour card), visa file number and person code only apply in the UAE."""
+    return (country or HOME_COUNTRY).upper() == HOME_COUNTRY
 
 
 # ---------------------------------------------------------------- accommodation tenancy (S, 2026-12-11)

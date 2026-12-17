@@ -114,7 +114,7 @@ def rows(
 def needs(e: Employee, doc_type: str) -> bool:
     """Whether an active employee is expected to hold this document."""
     if doc_type in ("residence_visa", "work_permit"):
-        return e.nationality.strip().upper() not in ("EMIRATI", "UAE")
+        return R.uae_papers(e.country) and e.nationality.strip().upper() not in ("EMIRATI", "UAE")
     return True
 
 

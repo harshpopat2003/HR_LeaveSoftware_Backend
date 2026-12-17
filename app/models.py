@@ -163,6 +163,8 @@ class Employee(Tracked, Base):
     food_preference: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
     marital_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
     branch: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    # the country they work in (S, 2026-12-17): UAE, KSA or QATAR (rules.COUNTRIES)
+    country: Mapped[str] = mapped_column(String(10), nullable=False, server_default="UAE", index=True)
     # Bank details for salary (private: Admin and HR only). bank_iban holds the IBAN, or the salary card number
     # for people paid on an exchange house card (FAB-LULU, LuLu Exchange).
     bank_mode: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")

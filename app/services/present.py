@@ -89,6 +89,7 @@ def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = Tr
         food_preference=e.food_preference,
         marital_status=e.marital_status,
         branch=e.branch,
+        country=e.country,
         bank_mode=e.bank_mode if private else "",
         bank_name=e.bank_name if private else "",
         bank_iban=e.bank_iban if private else "",

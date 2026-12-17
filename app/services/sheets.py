@@ -24,6 +24,7 @@ from app import schemas as S
 from app.deps import Principal, scope
 from app.errors import AppError, invalid
 from app.models import Asset, AssetCategory, Company, Department, Employee, VisitVisa
+from app.rules import leave_rules as R
 from app.services import audit
 from app.services import documents as docs
 from app.services import employees as emps
@@ -234,7 +235,7 @@ def _emp_columns(db: Session) -> list[S.SheetColumn]:
 
 
 def _missing(e: Employee) -> list[str]:
-    keys = MISSING + ([] if _uae(e) else MISSING_VISA)
+    keys = MISSING + ([] if _uae(e) or not R.uae_papers(e.country) else MISSING_VISA)
     attrs = {k: a for k, _, a, _ in EMP_FIELDS}
     return [k for k in keys if _blank(_emp_value(e, k, attrs[k]))]
 
@@ -244,10 +245,25 @@ def _employees(db: Session, p: Principal, company_id: int | None = None) -> list
     return list(db.scalars(stmt).unique())
 
 
-def employee_sheet(db: Session, p: Principal, only_missing: bool, company_id: int | None) -> S.SheetOut:
+def employee_sheet(
+    db: Session,
+    p: Principal,
+    only_missing: bool,
+    company_id: int | None,
+    country: str | None = None,
+    division: str | None = None,
+    company: str | None = None,
+) -> S.SheetOut:
+    """The sheet follows the filters picked at the top of the app (S, 2026-12-17): country, division, company."""
     cols = _emp_columns(db)
     rows = []
     for e in _employees(db, p, company_id):
+        if country and e.country != country.upper():
+            continue
+        if division and e.division.upper() != division.upper():
+            continue
+        if company and (e.company.name if e.company else "").lower() != company.lower():
+            continue
         missing = _missing(e)
         if only_missing and not missing:
             continue

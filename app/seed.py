@@ -609,6 +609,36 @@ UPDATE_FIELDS = {  # master JSON key -> employee column, for --update-employees
 }
 
 
+def add_employees(db: Session, data: dict[str, Any]) -> dict[str, Any]:
+    """Adds employees from another master list (S, 2026-12-17: KSA and Qatar staff) without touching anyone already
+    in the app: an emp no that exists is skipped. Rerunnable. Returns counts and the skipped emp nos."""
+    have = set(db.scalars(select(Employee.emp_no)))
+    rows = [x for x in data["employees"] if x["empNo"] not in have]
+    companies = ensure_companies(db, list(dict.fromkeys(x["company"] for x in rows)))
+    for x in rows:
+        comp = companies[x["company"]]
+        dept = _get_or_add(db, Department, {"company_id": comp.id, "name": x["department"]})
+        e = Employee(
+            company_id=comp.id, department_id=dept.id, emp_no=x["empNo"], first_name=x["firstName"],
+            last_name=x["lastName"], legal_name=x.get("fullName", ""), gender=x["gender"],
+            nationality=x["nationality"], designation=x["designation"], category=x["category"],
+            joining_date=date.fromisoformat(x["joiningDate"]), date_of_birth=_d(x.get("dateOfBirth", "")),
+            marital_status=x.get("maritalStatus", ""), division=x.get("division", ""), branch=x.get("branch", ""),
+            visa_sponsor=x.get("visaSponsor", ""), country=x["country"], status="active",
+            leave_salary_eligible=leave_salary_by_default(x["empNo"], x["nationality"], x.get("division", "")),
+        )  # fmt: skip
+        for doc_type, num, exp in (
+            ("passport", "passportNumber", "passportExpiry"),
+            ("emirates_id", "idNumber", "idExpiry"),
+        ):
+            expiry = _d(x.get(exp, ""))
+            if expiry:
+                e.documents.append(EmployeeDocument(doc_type=doc_type, doc_number=x.get(num, ""), expiry_date=expiry))
+        db.add(e)
+    db.flush()
+    return {"added": len(rows), "skipped": sorted(x["empNo"] for x in data["employees"] if x["empNo"] in have)}
+
+
 def update_employees(db: Session, data: dict[str, Any]) -> dict[str, int]:
     """Updates company, division, department, designation, nationality, gender, marital status and branch of employees
     that already exist (by emp no) from a master JSON file, without touching anything else (leaves, tickets,
@@ -831,6 +861,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         help="JSON file with leave salary payments: replaces the payments loaded before (keeps those HR recorded)",
     )
     ap.add_argument(
+        "--add-employees",
+        type=Path,
+        help="JSON file with more employees (import/build_gulf_data.py, KSA and Qatar): adds new emp nos only",
+    )
+    ap.add_argument(
         "--update-employees",
         type=Path,
         help="master JSON file: update company, division, department, designation, nationality, gender, marital "
@@ -862,6 +897,9 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
             visa_data = json.loads(args.visas.read_text(encoding="utf-8"))
             visas = load_visas(db, visa_data)
         updated = None
+        added = None
+        if args.add_employees:
+            added = add_employees(db, json.loads(args.add_employees.read_text(encoding="utf-8")))
         if args.update_employees:
             updated = update_employees(db, json.loads(args.update_employees.read_text(encoding="utf-8")))
         bank = None
@@ -932,6 +970,9 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print(f"Loaded {n[0]} visit visas and {n[1]} cancelled visas.")  # noqa: T201
     elif visas is False:
         print("Visas not loaded: the visit visa or cancelled list already has records.")  # noqa: T201
+    if added is not None:
+        skipped = ", ".join(added["skipped"]) or "none"
+        print(f"Employees added: {added['added']}; already in the app (skipped): {skipped}.")  # noqa: T201
     if updated is not None:
         print(  # noqa: T201
             f"Employees updated: {updated['employees']} checked, {updated['changed']} changed, "

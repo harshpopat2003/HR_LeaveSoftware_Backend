@@ -171,3 +171,15 @@ def test_stock_category_has_no_sheet(client: TestClient, db: Session, as_hr) -> 
     kbm = db.scalar(select(AssetCategory).where(AssetCategory.kind == "stock"))
     assert kbm is not None
     assert client.get(f"{API}/sheets/assets/{kbm.id}", headers=as_hr).status_code == 422
+
+
+def test_employee_sheet_follows_filters(client: TestClient, db: Session, as_hr, emp) -> None:
+    e = emp("SPE156")
+    e.country = "KSA"
+    db.flush()
+    keys = [r["key"] for r in client.get(f"{API}/sheets/employees?country=KSA", headers=as_hr).json()["rows"]]
+    assert keys == ["SPE156"]
+    uae = [r["key"] for r in client.get(f"{API}/sheets/employees?country=UAE", headers=as_hr).json()["rows"]]
+    assert "SPE156" not in uae and uae
+    none = client.get(f"{API}/sheets/employees?country=KSA&company=No+such", headers=as_hr).json()["rows"]
+    assert none == []
