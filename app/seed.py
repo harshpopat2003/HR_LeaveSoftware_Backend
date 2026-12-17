@@ -639,6 +639,38 @@ def add_employees(db: Session, data: dict[str, Any]) -> dict[str, Any]:
     return {"added": len(rows), "skipped": sorted(x["empNo"] for x in data["employees"] if x["empNo"] in have)}
 
 
+def add_leaves(db: Session, data: dict[str, Any]) -> dict[str, Any]:
+    """Adds leaves from another tracker (S, 2026-12-17: the Qatar annual leave tracker) to employees already in
+    the app. A leave of the same employee starting the same day is skipped, so it is rerunnable. Returns counts."""
+    emps = {e.emp_no: e for e in db.scalars(select(Employee))}
+    types = {t.code: t for t in db.scalars(select(LeaveType))}
+    have = {(e, d) for e, d in db.execute(select(LeaveRequest.employee_id, LeaveRequest.start_date))}
+    out: dict[str, Any] = {"added": 0, "already": 0, "no_employee": []}
+    for lv in data["leaves"]:
+        e = emps.get(lv["empNo"])
+        if e is None:
+            out["no_employee"].append(lv["empNo"])
+            continue
+        start, end = date.fromisoformat(lv["from"]), _d(lv.get("to", ""))
+        if (e.id, start) in have:
+            out["already"] += 1
+            continue
+        decided = lv["status"] in ("approved", "rejected")
+        db.add(
+            LeaveRequest(
+                employee_id=e.id, leave_type_id=types[lv["type"]].id, start_date=start, end_date=end,
+                days=leave_days(start, end or open_end(start, today())), status=lv["status"],
+                reason=lv.get("reason", ""), decided_at=datetime.now(UTC) if decided else None,
+                decision_note="Imported from the HR sheet" if decided else "",
+            )
+        )  # fmt: skip
+        have.add((e.id, start))
+        out["added"] += 1
+    db.flush()
+    out["no_employee"] = sorted(set(out["no_employee"]))
+    return out
+
+
 def update_employees(db: Session, data: dict[str, Any]) -> dict[str, int]:
     """Updates company, division, department, designation, nationality, gender, marital status and branch of employees
     that already exist (by emp no) from a master JSON file, without touching anything else (leaves, tickets,
@@ -866,6 +898,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         help="JSON file with more employees (import/build_gulf_data.py, KSA and Qatar): adds new emp nos only",
     )
     ap.add_argument(
+        "--add-leaves",
+        type=Path,
+        help="JSON file with more leaves (import/build_qatar_leaves.py): adds them, skips ones already recorded",
+    )
+    ap.add_argument(
         "--update-employees",
         type=Path,
         help="master JSON file: update company, division, department, designation, nationality, gender, marital "
@@ -897,6 +934,9 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
             visa_data = json.loads(args.visas.read_text(encoding="utf-8"))
             visas = load_visas(db, visa_data)
         updated = None
+        leaves_added = None
+        if args.add_leaves:
+            leaves_added = add_leaves(db, json.loads(args.add_leaves.read_text(encoding="utf-8")))
         added = None
         if args.add_employees:
             added = add_employees(db, json.loads(args.add_employees.read_text(encoding="utf-8")))
@@ -970,6 +1010,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print(f"Loaded {n[0]} visit visas and {n[1]} cancelled visas.")  # noqa: T201
     elif visas is False:
         print("Visas not loaded: the visit visa or cancelled list already has records.")  # noqa: T201
+    if leaves_added is not None:
+        print(  # noqa: T201
+            f"Leaves added: {leaves_added['added']}; already recorded: {leaves_added['already']}; "
+            f"emp no not in the app: {', '.join(leaves_added['no_employee']) or 'none'}."
+        )
     if added is not None:
         skipped = ", ".join(added["skipped"]) or "none"
         print(f"Employees added: {added['added']}; already in the app (skipped): {skipped}.")  # noqa: T201

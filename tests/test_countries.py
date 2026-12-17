@@ -1,5 +1,7 @@
 """Country an employee works in (S, 2026-12-17): UAE, KSA, Qatar."""
 
+from datetime import date
+
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -45,3 +47,22 @@ def test_saudi_locals_get_no_leave_salary(db: Session) -> None:
     add_employees(db, {"employees": [dict(ROW, empNo="SPEC98", nationality="SAUDI", division="SAUDIS", country="KSA")]})
     e = db.query(Employee).filter_by(emp_no="SPEC98").one()
     assert e.leave_salary_eligible is False
+
+
+def test_add_leaves_rerunnable(db: Session) -> None:
+    from app.models import LeaveRequest
+    from app.seed import add_leaves
+
+    add_employees(db, {"employees": [ROW]})
+    data = {
+        "leaves": [
+            {"empNo": "SPEQ99", "type": "annual", "from": "2025-08-15", "to": "2025-10-31", "status": "approved"},
+            {"empNo": "SPEQ99", "type": "other", "from": "2027-01-13", "to": "2027-02-13", "status": "pending",
+             "reason": "Planned in the Qatar leave tracker"},
+            {"empNo": "NOPE", "type": "annual", "from": "2025-01-01", "to": "2025-01-02", "status": "approved"},
+        ]
+    }  # fmt: skip
+    assert add_leaves(db, data) == {"added": 2, "already": 0, "no_employee": ["NOPE"]}
+    lv = db.query(LeaveRequest).filter_by(start_date=date(2025, 8, 15)).one()
+    assert lv.days == 78 and lv.status == "approved" and lv.decision_note == "Imported from the HR sheet"
+    assert add_leaves(db, data)["already"] == 2
