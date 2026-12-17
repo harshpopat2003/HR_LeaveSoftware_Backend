@@ -611,9 +611,17 @@ UPDATE_FIELDS = {  # master JSON key -> employee column, for --update-employees
 
 def add_employees(db: Session, data: dict[str, Any]) -> dict[str, Any]:
     """Adds employees from another master list (S, 2026-12-17: KSA and Qatar staff) without touching anyone already
-    in the app: an emp no that exists is skipped. Rerunnable. Returns counts and the skipped emp nos."""
+    in the app: an emp no that exists is skipped. Rerunnable. Returns counts and the skipped emp nos.
+    For people outside the UAE that are already loaded, only the category is brought in line with the file
+    (S, 2026-12-17: Qatar drivers and store staff are category B, decided after the first load)."""
     have = set(db.scalars(select(Employee.emp_no)))
     rows = [x for x in data["employees"] if x["empNo"] not in have]
+    by_no = {x["empNo"]: x for x in data["employees"]}
+    fixed = []
+    for old in db.scalars(select(Employee).where(Employee.emp_no.in_(have & by_no.keys()), Employee.country != "UAE")):
+        if old.category != by_no[old.emp_no]["category"]:
+            old.category = by_no[old.emp_no]["category"]
+            fixed.append(old.emp_no)
     companies = ensure_companies(db, list(dict.fromkeys(x["company"] for x in rows)))
     for x in rows:
         comp = companies[x["company"]]
@@ -636,16 +644,25 @@ def add_employees(db: Session, data: dict[str, Any]) -> dict[str, Any]:
                 e.documents.append(EmployeeDocument(doc_type=doc_type, doc_number=x.get(num, ""), expiry_date=expiry))
         db.add(e)
     db.flush()
-    return {"added": len(rows), "skipped": sorted(x["empNo"] for x in data["employees"] if x["empNo"] in have)}
+    skipped = sorted(x["empNo"] for x in data["employees"] if x["empNo"] in have)
+    return {"added": len(rows), "skipped": skipped, "category_changed": sorted(fixed)}
 
 
 def add_leaves(db: Session, data: dict[str, Any]) -> dict[str, Any]:
     """Adds leaves from another tracker (S, 2026-12-17: the Qatar annual leave tracker) to employees already in
-    the app. A leave of the same employee starting the same day is skipped, so it is rerunnable. Returns counts."""
+    the app. A leave of the same employee starting the same day is skipped, so it is rerunnable. Returns counts.
+    S, 2026-12-17: every tracker leave is already approved. A leave an earlier load put in as pending (reason
+    "Planned in the ... leave tracker") is approved now; a pending leave entered in the app is never touched."""
     emps = {e.emp_no: e for e in db.scalars(select(Employee))}
     types = {t.code: t for t in db.scalars(select(LeaveType))}
     have = {(e, d) for e, d in db.execute(select(LeaveRequest.employee_id, LeaveRequest.start_date))}
-    out: dict[str, Any] = {"added": 0, "already": 0, "no_employee": []}
+    planned = {
+        (lr.employee_id, lr.start_date): lr
+        for lr in db.scalars(
+            select(LeaveRequest).where(LeaveRequest.status == "pending", LeaveRequest.reason.like("Planned in the %"))
+        )
+    }
+    out: dict[str, Any] = {"added": 0, "already": 0, "approved_now": 0, "no_employee": []}
     for lv in data["leaves"]:
         e = emps.get(lv["empNo"])
         if e is None:
@@ -653,7 +670,17 @@ def add_leaves(db: Session, data: dict[str, Any]) -> dict[str, Any]:
             continue
         start, end = date.fromisoformat(lv["from"]), _d(lv.get("to", ""))
         if (e.id, start) in have:
-            out["already"] += 1
+            old = planned.pop((e.id, start), None)
+            if old is not None and lv["status"] == "approved":
+                old.status, old.decided_at, old.decision_note = (
+                    "approved",
+                    datetime.now(UTC),
+                    "Imported from the HR sheet",
+                )
+                old.reason = lv.get("reason", "")
+                out["approved_now"] += 1
+            else:
+                out["already"] += 1
             continue
         decided = lv["status"] in ("approved", "rejected")
         db.add(
@@ -1012,12 +1039,15 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         print("Visas not loaded: the visit visa or cancelled list already has records.")  # noqa: T201
     if leaves_added is not None:
         print(  # noqa: T201
-            f"Leaves added: {leaves_added['added']}; already recorded: {leaves_added['already']}; "
+            f"Leaves added: {leaves_added['added']}; pending changed to approved: {leaves_added['approved_now']}; "
+            f"already recorded: {leaves_added['already']}; "
             f"emp no not in the app: {', '.join(leaves_added['no_employee']) or 'none'}."
         )
     if added is not None:
         skipped = ", ".join(added["skipped"]) or "none"
         print(f"Employees added: {added['added']}; already in the app (skipped): {skipped}.")  # noqa: T201
+        if added["category_changed"]:
+            print(f"Category changed: {', '.join(added['category_changed'])}.")  # noqa: T201
     if updated is not None:
         print(  # noqa: T201
             f"Employees updated: {updated['employees']} checked, {updated['changed']} changed, "
