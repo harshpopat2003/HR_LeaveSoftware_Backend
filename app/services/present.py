@@ -298,7 +298,7 @@ def user_out(u: User) -> S.UserOut:
 
     from app.clock import now_utc
     from app.models import AssetCategory, AssetCategoryApprover
-    from app.services import avatars
+    from app.services import accounts, avatars
 
     db = object_session(u)
     cats = (
@@ -332,4 +332,8 @@ def user_out(u: User) -> S.UserOut:
         leave_approval=u.leave_approval,
         asset_categories=cats,
         avatar_url=avatars.url(u),
+        login_sent_at=u.login_sent_at,
+        credentials_waiting=bool(u.initial_password),
+        reset_link_sent_at=accounts.last_reset_sent(db, u.id) if db is not None else None,
+        reset_link_again_at=accounts.next_reset_at(db, u.id) if db is not None else None,
     )

@@ -3,17 +3,16 @@ contract number and start date if known). A renewal needs the new end date, late
 contract. The dates go onto the accommodation, so the "tenancy ending" warning follows them. Older contracts stay.
 Stored in accommodation/<id>/ in the same storage as the other documents."""
 
-import uuid
-
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import schemas as S
+from app.clock import today
 from app.deps import Principal
 from app.errors import AppError, forbidden, invalid, not_found
 from app.models import Accommodation, TenancyFile
 from app.rules import file_rules as F
-from app.services import audit, employees
+from app.services import archive, audit, employees
 from app.services.storage import get_storage
 
 
@@ -81,7 +80,8 @@ def start(db: Session, p: Principal, a: Accommodation, body: S.TenancyStartIn) -
         )
     if body.tenancy_start and body.tenancy_start >= body.tenancy_end:
         raise invalid("The start date must be before the end date.", {"field": "tenancyStart"})
-    key = f"accommodation/{a.id}/{uuid.uuid4().hex}"
+    name = f"{a.name}_TENANCY-CONTRACT_END-{body.tenancy_end.isoformat()}"
+    key = archive.new_key(f"accommodation/{a.id}", name, body.content_type)
     f = TenancyFile(
         accommodation_id=a.id, contract_no=body.contract_no.strip() or a.contract_no, tenancy_start=body.tenancy_start,
         tenancy_end=body.tenancy_end, storage_key=key, preview_key=f"{key}-p" if body.preview_size else None,
@@ -148,6 +148,11 @@ def finish(db: Session, p: Principal, f: TenancyFile, a: Accommodation) -> None:
         )
     ):
         old.is_current = False
+        old.storage_key, old.preview_key = archive.rename(
+            db, get_storage(), old.storage_key,
+            f"{a.name}_TENANCY-CONTRACT_END-{old.tenancy_end.isoformat()}_RENEWED-{today().isoformat()}",
+            old.content_type, old.preview_key,
+        )  # fmt: skip
     f.status, f.is_current = "ready", True
     before = audit.snap(a)
     a.tenancy_end = f.tenancy_end
@@ -161,3 +166,17 @@ def finish(db: Session, p: Principal, f: TenancyFile, a: Accommodation) -> None:
         db, p.id, "upload", "accommodation", a.id, before=before, after=audit.snap(a),
         label=f"Tenancy contract of {a.name} {'renewed' if renewed else 'uploaded'} (ends {f.tenancy_end:%d %b %Y})",
     )  # fmt: skip
+
+
+def keep_all(db: Session, a: Accommodation) -> None:
+    """Before a place is deleted: its tenancy contracts are kept in the bucket under deleted/ (S, 2026-12-18);
+    unfinished uploads are deleted."""
+    st = get_storage()
+    for f in db.scalars(select(TenancyFile).where(TenancyFile.accommodation_id == a.id)):
+        if f.status == "ready":
+            end = f"_END-{f.tenancy_end.isoformat()}" if f.tenancy_end else ""
+            archive.keep(db, st, f.storage_key, f"{a.name}_TENANCY-CONTRACT{end}", f.content_type, f.preview_key)
+        else:
+            st.delete(f.storage_key)
+            if f.preview_key:
+                st.delete(f.preview_key)

@@ -41,7 +41,7 @@ def record(client: TestClient, h: dict[str, str], emp_id: int, when: str, bodies
     return client.post(f"{API}/increments/{s['incrementId']}/finish", headers=h)
 
 
-def test_record_increment_with_documents(client: TestClient, db: Session, emp, as_hr, headers_for) -> None:  # type: ignore[no-untyped-def]
+def test_record_increment_with_documents(client: TestClient, db: Session, emp, as_hr, headers_for, storage) -> None:  # type: ignore[no-untyped-def]
     e: Employee = emp("SPE156")
     r = record(client, as_hr, e.id, "2026-05-01", [PDF, PDF, PDF], note="Yearly review")
     assert r.status_code == 200, r.text
@@ -59,6 +59,8 @@ def test_record_increment_with_documents(client: TestClient, db: Session, emp, a
     # removing the newest goes back to the one before
     newest = client.get(f"{API}/employees/{e.id}/increments", headers=as_hr).json()["increments"][0]
     assert client.delete(f"{API}/increments/{newest['id']}", headers=as_hr).status_code == 204
+    kept = [x.name for x in (storage.root / "deleted").rglob("*") if x.is_file()]  # kept, not deleted (S)
+    assert len(kept) == 1 and kept[0].startswith("SPE156_") and "_INCREMENT-2026-10-01_1_DELETED-" in kept[0]
     db.refresh(e)
     assert str(e.last_increment_date) == "2026-05-01"
     # finance and manager may record; an employee's own login may not

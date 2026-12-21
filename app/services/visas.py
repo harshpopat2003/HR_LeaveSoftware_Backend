@@ -161,6 +161,7 @@ def delete_visit(db: Session, p: Principal, v: VisitVisa) -> None:
     if held_assets(db, v.id):
         raise conflict(f"{v.full_name} has company assets. Get them handed back first.")
     audit.record(db, p.id, "delete", "visit_visa", v.id, before=audit.snap(v))
+    files.keep_for_visit(db, v)
     db.delete(v)
     db.flush()
 

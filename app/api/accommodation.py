@@ -185,6 +185,7 @@ def delete_accommodation(
     if db.scalar(select(AccommodationOther.id).where(AccommodationOther.accommodation_id == a.id).limit(1)):
         raise conflict("People not in the app are listed here. Remove them first.")
     audit.record(db, p.id, "delete", "accommodation", a.id, before=audit.snap(a), label=f"Accommodation {a.name}")
+    tenancy_files.keep_all(db, a)
     db.delete(a)
     db.commit()
     return Response(status_code=204)

@@ -1,5 +1,6 @@
 """Uploaded documents: types, two-step upload, versions, naming, private types, removal, folders."""
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -247,7 +248,9 @@ def test_private_types_and_permissions(
     assert client.get(f"/api/v1/{path}/files", headers=headers_for("finance1")).status_code == 403
 
 
-def test_remove_brings_back_the_previous_version(client: TestClient, as_hr: dict[str, str], emp, db: Session) -> None:  # type: ignore[no-untyped-def]
+def test_remove_brings_back_the_previous_version(  # type: ignore[no-untyped-def]
+    client: TestClient, as_hr: dict[str, str], emp, db: Session, storage: LocalStorage
+) -> None:
     e = emp("SPE156")
     path = f"employees/{e.id}"
     contract = _type(db, "CONTRACT").id
@@ -256,6 +259,15 @@ def test_remove_brings_back_the_previous_version(client: TestClient, as_hr: dict
     folder = client.get(f"/api/v1/{path}/files", headers=as_hr).json()
     c = next(t for t in folder["types"] if t["type"]["code"] == "CONTRACT")
     assert c["older"][0]["displayName"] == "SPE156_CONTRACT_2026-11-27_WRONG-FILE-2026-11-27.pdf"
+    # readable names in the bucket too (S): the new copy, and the replaced one says it was a wrong file
+    first, second = db.get(StoredFile, a["id"]), db.get(StoredFile, b["id"])
+    assert first is not None and second is not None
+    db.refresh(first)
+    db.refresh(second)
+    assert re.fullmatch(r"employees/SPE156/SPE156_CONTRACT_2026-11-27_[0-9a-f]{8}\.pdf", second.storage_key)
+    assert first.storage_key.startswith("employees/SPE156/SPE156_CONTRACT_2026-11-27_WRONG-FILE-2026-11-27_")
+    assert storage.size(first.storage_key) == len(PDF)
+    assert len([x for x in (storage.root / "employees" / "SPE156").iterdir() if x.is_file()]) == 2
     assert (
         client.post(f"/api/v1/files/{b['id']}/remove", json={"note": "wrong person"}, headers=as_hr).status_code == 204
     )
@@ -263,6 +275,12 @@ def test_remove_brings_back_the_previous_version(client: TestClient, as_hr: dict
     c = next(t for t in folder["types"] if t["type"]["code"] == "CONTRACT")
     assert [x["id"] for x in c["files"]] == [a["id"]] and c["older"] == []
     assert client.get(f"/api/v1/files/{b['id']}/link", headers=as_hr).status_code == 404
+    # the removed file is not deleted: it is kept in the bucket under deleted/ with a readable name (S)
+    kept = [x.name for x in (storage.root / "deleted" / "employees" / "SPE156").iterdir()]
+    assert len(kept) == 1 and kept[0].startswith("SPE156_CONTRACT_2026-11-27_DELETED-") and kept[0].endswith(".pdf")
+    removed = db.get(StoredFile, b["id"])
+    assert removed is not None and removed.storage_key.startswith("deleted/employees/SPE156/")
+    assert storage.size(removed.storage_key) == len(PDF)
 
 
 def test_naming_pattern(client: TestClient, as_hr: dict[str, str], as_admin: dict[str, str], emp, db: Session) -> None:  # type: ignore[no-untyped-def]

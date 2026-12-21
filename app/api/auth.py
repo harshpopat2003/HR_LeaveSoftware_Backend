@@ -5,7 +5,7 @@ from app import schemas as S
 from app.config import get_settings
 from app.db import get_db
 from app.deps import Principal, current_principal
-from app.services import auth, avatars
+from app.services import accounts, auth, avatars
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -87,6 +87,18 @@ def remove_avatar(p: Principal = Depends(current_principal), db: Session = Depen
     avatars.remove(db, p.user)
     db.commit()
     return auth.me(db, p.user)
+
+
+@router.get("/reset-password/{token}", response_model=S.ResetLinkCheckOut)
+def check_reset_link(token: str, db: Session = Depends(get_db)) -> S.ResetLinkCheckOut:
+    username, minutes = accounts.check_reset(db, token)
+    return S.ResetLinkCheckOut(username=username, minutes_left=minutes)
+
+
+@router.post("/reset-password", status_code=204)
+def reset_password(body: S.ResetLinkIn, db: Session = Depends(get_db)) -> Response:
+    accounts.reset_with_link(db, body.token, body.new_password)
+    return Response(status_code=204)
 
 
 @router.post("/change-password", status_code=204)

@@ -9,7 +9,6 @@ Opening a file gives a 5-minute link under the name built from the naming patter
 
 import logging
 import re
-import uuid
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -23,7 +22,7 @@ from app.deps import Principal, scope
 from app.errors import AppError, forbidden, invalid, not_found
 from app.models import AppSetting, Employee, FileType, StoredFile, User, VisitVisa
 from app.rules import file_rules as F
-from app.services import audit
+from app.services import archive, audit
 from app.services import documents as docs
 from app.services import employees as emp_svc
 from app.services.storage import get_storage
@@ -311,7 +310,14 @@ def start(db: Session, p: Principal, o: Owner, body: S.FileStartIn) -> tuple[Sto
                 f"The new expiry date must be later than the current one ({max(later_than):%d %b %Y}).",
                 {"field": "expiryDate"},
             )
-    key = f"{storage_folder(o.kind, o.code, o.id)}/{uuid.uuid4().hex}"
+    # readable name in the bucket, the same name the app gives it today (S, 2026-12-18)
+    expiry = body.expiry_date if t.has_expiry else None
+    parts = F.NameParts(
+        o.code, o.name, t.code, body.doc_number if t.has_number else "", expiry,
+        body.issue_date if t.has_expiry else None, today(),
+    )  # fmt: skip
+    name = F.file_name(F.pattern_for(patterns(db), expiry is not None), parts, "x")[:-2]
+    key = archive.new_key(storage_folder(o.kind, o.code, o.id), name, body.content_type)
     f = StoredFile(
         file_type_id=t.id,
         employee_id=o.id if o.kind == "employee" else None,
@@ -460,6 +466,7 @@ def finish(db: Session, p: Principal, f: StoredFile, o: Owner) -> StoredFile:
     f.is_current = True
     f.status = "ready"
     db.flush()
+    _rename_replaced(db, o, f)
     if o.employee is not None and t.linked_doc and f.expiry_date is not None:
         _sync_document(db, p, o.employee, t.linked_doc, f)
     audit.record(
@@ -538,6 +545,12 @@ def remove(db: Session, p: Principal, f: StoredFile, o: Owner, note: str) -> Non
             "can remove it."
         )
     was_current = f.is_current
+    # kept in the bucket under deleted/ with a readable name (S, 2026-12-18), never deleted
+    name = display_names([f], o, patterns(db))[f.id]
+    kept = archive.keep(db, get_storage(), f.storage_key, name.rsplit(".", 1)[0], f.content_type, f.preview_key)
+    if kept:
+        f.storage_key = kept
+    f.preview_key = None
     f.status, f.is_current = "removed", False
     f.removed_by, f.removed_at, f.remove_note = p.id, now_utc(), note
     if was_current and f.replaces_id:
@@ -565,10 +578,27 @@ def storage_folder(kind: str, code: str, owner_id: int) -> str:
     return f"{'employees' if kind == 'employee' else 'visit_visas'}/{seg or owner_id}"
 
 
+def _rename_replaced(db: Session, o: Owner, f: StoredFile) -> None:
+    """The copy this upload replaced gets its "older" name in the bucket too: ..._RENEWED-date or
+    ..._WRONG-FILE-date (S, 2026-12-18)."""
+    if f.replaces_id is None:
+        return
+    files = list(db.scalars(select(StoredFile).where(_owner_filter(o), StoredFile.status == "ready")))
+    old = next((x for x in files if x.id == f.replaces_id), None)
+    if old is None or old.is_current:
+        return
+    name = display_names(files, o, patterns(db))[old.id].rsplit(".", 1)[0]
+    old.storage_key, old.preview_key = archive.rename(
+        db, get_storage(), old.storage_key, name, old.content_type, old.preview_key
+    )
+    db.flush()
+
+
 def move_to_employee(db: Session, visit_visa_id: int, employee_id: int) -> None:
     """Make employee: the visit visa person's files go into the new employee's folder, in the database and in
     the storage (copied now, the old copies deleted once the change is saved)."""
     e = db.get(Employee, employee_id)
+    v = db.get(VisitVisa, visit_visa_id)
     folder = storage_folder("employee", e.emp_no if e else "", employee_id)
     storage = get_storage()
     old: list[str] = []
@@ -576,7 +606,10 @@ def move_to_employee(db: Session, visit_visa_id: int, employee_id: int) -> None:
         f.employee_id = employee_id
         if f.status != "ready" or f.storage_key.startswith(folder + "/"):
             continue
-        new_key = f"{folder}/{f.storage_key.rsplit('/', 1)[-1]}"
+        base = f.storage_key.rsplit("/", 1)[-1]
+        if v is not None and e is not None and v.code:  # SPV203_PASSPORT_... becomes SPE170_PASSPORT_...
+            base = base.replace(v.code.upper(), e.emp_no.upper(), 1)
+        new_key = f"{folder}/{base}"
         try:
             storage.copy(f.storage_key, new_key)
             if f.preview_key:
@@ -701,3 +734,23 @@ def save_type(db: Session, p: Principal, t: FileType | None, data: dict[str, Any
         area="Documents",
     )
     return t
+
+
+def keep_for_visit(db: Session, v: VisitVisa) -> None:
+    """Before a visit visa person is deleted: their documents are kept in the bucket under deleted/ (S, 2026-12-18);
+    the records go with the person (a file must belong to someone). Unfinished uploads are deleted."""
+    o = visit_owner(v)
+    st = get_storage()
+    files = list(db.scalars(select(StoredFile).where(StoredFile.visit_visa_id == v.id)))
+    names = display_names([f for f in files if f.status != "uploading"], o, patterns(db))
+    for f in files:
+        if f.status == "uploading":
+            for k in (f.storage_key, f.preview_key):
+                if k:
+                    st.delete(k)
+            db.delete(f)
+            continue
+        if f.status != "removed":  # a removed one is in deleted/ already
+            archive.keep(db, st, f.storage_key, names[f.id].rsplit(".", 1)[0], f.content_type, f.preview_key)
+        db.delete(f)
+    db.flush()

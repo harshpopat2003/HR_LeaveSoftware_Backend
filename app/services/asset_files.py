@@ -10,7 +10,6 @@ older ones stay.
 
 Files are stored in assets/<asset ID>/ (e.g. assets/CAR-1-52106/...), in the same storage as employee documents."""
 
-import uuid
 from datetime import date, timedelta
 from typing import Any
 
@@ -18,12 +17,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import schemas as S
-from app.clock import now_utc
+from app.clock import now_utc, today
 from app.deps import Principal
 from app.errors import AppError, forbidden, invalid, not_found
 from app.models import Asset, AssetCategory, AssetFile
 from app.rules import file_rules as F
-from app.services import audit, employees
+from app.services import archive, audit, employees
 from app.services.storage import get_storage
 
 
@@ -138,7 +137,11 @@ def start(db: Session, p: Principal, a: Asset, body: S.AssetFileStartIn) -> tupl
             start_on = body.start_date or (cur.start_date if cur is not None and not renewing else None)
             if start_on and expiry and start_on >= expiry:
                 raise invalid("The start date must be before the expiry date.", {"field": "startDate"})
-    key = f"{folder(a)}/{uuid.uuid4().hex}"
+    if body.kind == "document":
+        what = f"{a.code}_{slot['label']}" + (f"_EXP-{expiry.isoformat()}" if expiry else "")
+    else:
+        what = f"{a.code}_PHOTO_{slot['label']}_{today().isoformat()}"
+    key = archive.new_key(folder(a), what, body.content_type)
     f = AssetFile(
         asset_id=a.id, kind=body.kind, slot=slot["key"], slot_label=slot["label"], storage_key=key,
         preview_key=f"{key}-p" if body.preview_size else None, original_name=body.file_name,
@@ -224,6 +227,11 @@ def finish(db: Session, p: Principal, f: AssetFile, a: Asset) -> AssetFile:
             )
         ):  # fmt: skip
             old.is_current = False
+            exp = f"_EXP-{old.expiry_date.isoformat()}" if old.expiry_date else ""
+            old.storage_key, old.preview_key = archive.rename(
+                db, get_storage(), old.storage_key, f"{a.code}_{old.slot_label}{exp}_REPLACED-{today().isoformat()}",
+                old.content_type, old.preview_key,
+            )  # fmt: skip
         f.is_current = True
         before = dict(a.details)
         _apply_to_asset(db, a, f)

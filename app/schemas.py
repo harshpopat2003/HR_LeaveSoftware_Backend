@@ -979,13 +979,18 @@ class UserOut(Camel):
     employee: "PersonRef | None" = None  # the employee this login belongs to (Employee role)
     leave_approval: str | None = None  # manager | hr | finance: the leave approval this person gives
     asset_categories: list[str] = []  # asset categories whose hand-overs this person approves
+    login_sent_at: datetime | None = None  # when the login details were last emailed
+    credentials_waiting: bool = False  # a password made by the app or the administrator is waiting to be emailed
+    reset_link_sent_at: datetime | None = None  # the last password reset link emailed to this login
+    reset_link_again_at: datetime | None = None  # a new link can be sent only from this time (10 minutes after)
 
 
 LeaveApproval = Literal["manager", "hr", "finance"]
 
 
 class UserIn(CamelIn):
-    username: str = Field(min_length=3, max_length=50, pattern=r"^[A-Za-z0-9._\-]+$")
+    # the employee code (SPE121); people without one sign in with their email (S, 2026-12-18)
+    username: str = Field(min_length=3, max_length=100, pattern=r"^[A-Za-z0-9._@+\-]+$")
     full_name: str = Field(min_length=1, max_length=150)
     email: EmailStr | None = None
     password: str = Field(min_length=8, max_length=200)
@@ -1008,6 +1013,32 @@ class UserPatch(CamelIn):
 class UserRemoved(Camel):
     removed: bool  # deleted
     switched_off: bool  # has activity in the log, so switched off instead
+
+
+class LoginDetailsIn(CamelIn):
+    user_ids: list[int] = Field(min_length=1, max_length=500)
+
+
+class LoginDetailsLine(Camel):
+    user_id: int
+    username: str
+    full_name: str
+    status: Literal["sent", "skipped", "failed"]
+    message: str
+
+
+class ResetLinkIn(CamelIn):
+    token: str = Field(min_length=10, max_length=200)
+    new_password: str = Field(min_length=8, max_length=200)
+
+
+class ResetLinkCheckOut(Camel):
+    username: str
+    minutes_left: int
+
+
+class EmailSentOut(Camel):
+    to: str
 
 
 class ResetPasswordIn(CamelIn):

@@ -3,7 +3,6 @@ date and 1 to 3 documents (the increment letter and the like). Step 1 saves the 
 links; step 2 checks the files arrived and are what they say. The newest increment date becomes the employee's
 last increment date. Stored in employees/<emp no>/increments/ in the same storage as the other documents."""
 
-import uuid
 from datetime import date
 
 from sqlalchemy import func, select
@@ -14,7 +13,7 @@ from app.deps import Principal
 from app.errors import AppError, forbidden, invalid, not_found
 from app.models import Employee, EmployeeIncrement, IncrementFile
 from app.rules import file_rules as F
-from app.services import audit, employees
+from app.services import archive, audit, employees
 from app.services.files import storage_folder
 from app.services.storage import get_storage
 
@@ -66,7 +65,8 @@ def start(db: Session, p: Principal, e: Employee, body: S.IncrementIn) -> S.Incr
     )
     folder = f"{storage_folder('employee', e.emp_no, e.id)}/increments"
     for i, x in enumerate(body.files, start=1):
-        key = f"{folder}/{uuid.uuid4().hex}"
+        name = f"{e.emp_no}_{e.full_name}_INCREMENT-{body.increment_date.isoformat()}_{i}"
+        key = archive.new_key(folder, name, x.content_type)
         inc.files.append(
             IncrementFile(
                 position=i, storage_key=key, preview_key=f"{key}-p" if x.preview_size else None,
@@ -101,9 +101,15 @@ def get(db: Session, inc_id: int) -> tuple[EmployeeIncrement, Employee]:
     return inc, e
 
 
-def _drop(db: Session, inc: EmployeeIncrement) -> None:
+def _drop(db: Session, inc: EmployeeIncrement, keep: Employee | None = None) -> None:
+    """Deletes the increment. With keep (the employee), its documents are kept in the bucket under deleted/
+    (S, 2026-12-18); without it (an upload that failed) they are deleted."""
     st = get_storage()
     for f in inc.files:
+        if keep is not None:
+            name = f"{keep.emp_no}_{keep.full_name}_INCREMENT-{inc.increment_date.isoformat()}_{f.position}"
+            archive.keep(db, st, f.storage_key, name, f.content_type, f.preview_key)
+            continue
         st.delete(f.storage_key)
         if f.preview_key:
             st.delete(f.preview_key)
@@ -168,7 +174,7 @@ def remove(db: Session, p: Principal, inc: EmployeeIncrement, e: Employee) -> No
     """For an increment recorded by mistake: its documents are deleted too."""
     before = audit.snap(e)
     when = inc.increment_date
-    _drop(db, inc)
+    _drop(db, inc, keep=e if inc.status == "ready" else None)
     _refresh_last(db, e, when)
     e.updated_by = p.id
     db.flush()

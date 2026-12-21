@@ -12,7 +12,7 @@ from app.errors import conflict, forbidden, invalid, not_found
 from app.models import AuditLog, Company, Employee, Permission, Role, RolePermission, RuleSet, User, UserCompanyAccess
 from app.rules.leave_rules import RulesConfig
 from app.security import hash_password
-from app.services import audit, present
+from app.services import accounts, audit, present
 from app.services import rules as rules_svc
 from app.services.auth import revoke_all
 
@@ -208,13 +208,27 @@ def reset_password(
     db: Session = Depends(get_db),
 ) -> Response:
     u = _get_user(db, user_id)
-    u.password_hash = hash_password(body.new_password)
-    u.locked_until = None
-    u.failed_logins = 0
+    accounts.set_password(u, body.new_password, keep_to_send=True)  # "Send login details" can email it
     revoke_all(db, u.id)
     audit.record(db, p.id, "reset_password", "user", u.id)
     db.commit()
     return Response(status_code=204)
+
+
+@router.post("/users/send-login-details", response_model=list[S.LoginDetailsLine])
+def send_login_details(
+    body: S.LoginDetailsIn, p: Principal = Depends(require("users.manage")), db: Session = Depends(get_db)
+) -> list[S.LoginDetailsLine]:
+    """Emails the chosen logins their username and password (S, 2026-12-18)."""
+    return [S.LoginDetailsLine.model_validate(x) for x in accounts.send_login_details(db, p, body.user_ids)]
+
+
+@router.post("/users/{user_id}/send-reset-link", response_model=S.EmailSentOut)
+def send_reset_link(
+    user_id: int, p: Principal = Depends(require("users.manage")), db: Session = Depends(get_db)
+) -> S.EmailSentOut:
+    """Emails the person a password reset link, valid for 10 minutes (S, 2026-12-18)."""
+    return S.EmailSentOut(to=accounts.admin_send_reset(db, p, user_id))
 
 
 @router.put("/users/{user_id}/companies", response_model=S.UserOut)

@@ -26,6 +26,10 @@ python -m app.seed --employee-login SPE097 [--employee-password X]   a login wit
                                         and assets. A random password is printed once when none is given.
 python -m app.seed --logins             also create the manager, hr1 and hr2 logins with random passwords
 python -m app.seed --logins --logins-password X   the same, all three with password X
+python -m app.seed --staff-logins FILE --passwords-out Login_Passwords.xlsx   a login for every active category A
+                                        employee (username = employee code, own strong password) and the owners,
+                                        emails from FILE (made by import/build_staff_logins.py); new passwords are
+                                        added to the Excel file. Can be run again: existing logins are kept.
 """
 
 import argparse
@@ -944,7 +948,11 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     ap.add_argument("--bank", type=Path, help="JSON file with bank details of employees (build_bank_data.py)")
     ap.add_argument("--logins", action="store_true", help="create manager, hr1 and hr2 with random passwords")
     ap.add_argument("--logins-password", help="password for manager, hr1 and hr2 instead of random ones")
+    ap.add_argument("--staff-logins", type=Path, help="JSON from import/build_staff_logins.py: SPE and owner logins")
+    ap.add_argument("--passwords-out", type=Path, help="Excel file the new staff passwords are added to")
     args = ap.parse_args()
+    if args.staff_logins and not args.passwords_out:
+        ap.error("--staff-logins needs --passwords-out, so the new passwords are saved")
     if args.demo and args.data:
         ap.error("use --demo or --data, not both")
     if args.leave_salary and args.replace_leave_salary:
@@ -1003,8 +1011,28 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
         extra = None
         if args.add_leave_salary:
             extra = add_leave_salary(db, json.loads(args.add_leave_salary.read_text(encoding="utf-8")))
+        staff = None
+        if args.staff_logins:
+            from app import staff_logins
+
+            staff = staff_logins.create(db, json.loads(args.staff_logins.read_text(encoding="utf-8")))
+            staff_logins.write_excel(db, args.passwords_out, staff, today())  # saved before the commit: never lost
         db.commit()
     print("Seed done.")  # noqa: T201
+    if staff is not None:
+        print(f"Staff logins made: {len(staff.made)}, already there: {staff.already}")  # noqa: T201
+        print(f"Passwords saved in {args.passwords_out} (keep this file private).")  # noqa: T201
+        if staff.emails_added:
+            print("Email added to: " + ", ".join(staff.emails_added))  # noqa: T201
+        print(f"Logins without email, give their details in person ({len(staff.no_email)}): "  # noqa: T201
+              + ", ".join(f"{e.emp_no} {e.full_name}" for e in staff.no_email))  # fmt: skip
+        for line in staff.not_made:
+            print("  no login: " + line)  # noqa: T201
+        from app.config import DEV_SECRET, get_settings
+
+        if get_settings().jwt_secret == DEV_SECRET:
+            print("Note: JWT_SECRET is the development one. Run with the live JWT_SECRET, or Send login details "  # noqa: T201
+                  "will make new passwords instead of the ones in the Excel file.")  # fmt: skip
     if args.demo:
         print("Demo logins: admin, manager, hr1, hr2 (password demo123).")  # noqa: T201
     elif generated:

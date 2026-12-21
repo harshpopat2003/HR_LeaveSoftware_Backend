@@ -4,7 +4,6 @@ its expiry date; once a copy exists the expiry date changes only by renewing: a 
 (older copies are kept). Cards of a person kept on the same list (customs card, PRO card) are kind 'card'.
 Stored in licenses/<ref>/ in the same storage as the other documents."""
 
-import uuid
 from datetime import date
 from typing import Any
 
@@ -19,8 +18,8 @@ from app.errors import AppError, conflict, forbidden, invalid, not_found
 from app.models import License, LicenseDocument, LicenseExtraFile, LicenseFile
 from app.rules import file_rules as F
 from app.rules import leave_rules as R
-from app.services import audit, employees
-from app.services.storage import get_storage
+from app.services import archive, audit, employees
+from app.services.storage import Storage, get_storage
 
 
 # ---------------------------------------------------------------- reading
@@ -187,15 +186,42 @@ def _drop_files(db: Session, doc_ids: list[int]) -> None:
         return
     st = get_storage()
     files = list(db.scalars(select(LicenseFile).where(LicenseFile.document_id.in_(doc_ids))))
+    by_id = {f.id: f for f in files}
     if files:
-        for x in db.scalars(select(LicenseExtraFile).where(LicenseExtraFile.file_id.in_([f.id for f in files]))):
-            st.delete(x.storage_key)
-            if x.preview_key:
-                st.delete(x.preview_key)
+        for x in db.scalars(select(LicenseExtraFile).where(LicenseExtraFile.file_id.in_(list(by_id)))):
+            _keep_or_delete(db, st, x, f"{_copy_name(db, by_id[x.file_id])}_EXTRA_{x.original_name.rsplit('.', 1)[0]}")
     for f in files:
-        st.delete(f.storage_key)
-        if f.preview_key:
-            st.delete(f.preview_key)
+        _keep_or_delete(db, st, f, _copy_name(db, f))
+
+
+def _copy_name(db: Session, f: LicenseFile) -> str:
+    d = db.get(LicenseDocument, f.document_id)
+    assert d is not None
+    exp = f"_EXP-{f.expiry_date.isoformat()}" if f.expiry_date else ""
+    return f"{d.license.name}_{d.name}{exp}{'' if f.is_current else '_OLD-COPY'}"
+
+
+def _rename_old_copy(db: Session, old: LicenseFile) -> None:
+    """A copy replaced by a renewal says so in the bucket too, and so do its extra documents (S, 2026-12-18)."""
+    st, name = get_storage(), f"{_copy_name(db, old)}_RENEWED-{today().isoformat()}"
+    old.storage_key, old.preview_key = archive.rename(db, st, old.storage_key, name, old.content_type, old.preview_key)
+    for x in db.scalars(
+        select(LicenseExtraFile).where(LicenseExtraFile.file_id == old.id, LicenseExtraFile.status == "ready")
+    ):
+        base = (x.original_name or "file").rsplit(".", 1)[0]
+        x.storage_key, x.preview_key = archive.rename(
+            db, st, x.storage_key, f"{name}_EXTRA_{base}", x.content_type, x.preview_key
+        )
+
+
+def _keep_or_delete(db: Session, st: Storage, f: LicenseFile | LicenseExtraFile, name: str) -> None:
+    """A saved copy is kept in the bucket under deleted/ (S, 2026-12-18); an unfinished upload is deleted."""
+    if f.status == "ready":
+        archive.keep(db, st, f.storage_key, name, f.content_type, f.preview_key)
+        return
+    st.delete(f.storage_key)
+    if f.preview_key:
+        st.delete(f.preview_key)
 
 
 def remove(db: Session, p: Principal, lic: License) -> None:
@@ -280,7 +306,8 @@ def start_file(db: Session, p: Principal, d: LicenseDocument, body: S.LicenseFil
                 f"The new expiry date must be later than the current one ({d.expiry_date:%d %b %Y}).",
                 {"field": "expiryDate"},
             )
-    key = f"licenses/{d.license.ref}/{uuid.uuid4().hex}"
+    exp = f"_EXP-{expiry.isoformat()}" if expiry else ""
+    key = archive.new_key(f"licenses/{d.license.ref}", f"{d.license.name}_{d.name}{exp}", body.content_type)
     f = LicenseFile(
         document_id=d.id, expiry_date=expiry, storage_key=key, preview_key=f"{key}-p" if body.preview_size else None,
         original_name=body.file_name, content_type=body.content_type, size_bytes=body.size, uploaded_by=p.id,
@@ -353,6 +380,7 @@ def finish_file(db: Session, p: Principal, f: LicenseFile, d: LicenseDocument) -
         )
     ):
         old.is_current = False
+        _rename_old_copy(db, old)
     f.status, f.is_current = "ready", True
     before = audit.snap(d)
     if f.expiry_date is not None:
@@ -383,7 +411,8 @@ def start_extra(
     if _ready_extras(db, f.id) >= F.LICENSE_MAX_EXTRAS:
         raise invalid(f"Up to {F.LICENSE_MAX_EXTRAS} more documents can be kept with a copy.")
     _check_meta(body.content_type, body.size, body.preview_size)
-    key = f"licenses/{d.license.ref}/{uuid.uuid4().hex}"
+    base = (body.file_name or "file").rsplit(".", 1)[0]
+    key = archive.new_key(f"licenses/{d.license.ref}", f"{_copy_name(db, f)}_EXTRA_{base}", body.content_type)
     x = LicenseExtraFile(
         file_id=f.id, storage_key=key, preview_key=f"{key}-p" if body.preview_size else None,
         original_name=body.file_name, content_type=body.content_type, size_bytes=body.size, uploaded_by=p.id,
@@ -428,10 +457,7 @@ def remove_extra(db: Session, p: Principal, x: LicenseExtraFile, f: LicenseFile,
     """Removes a document added by mistake to the current copy; older copies keep theirs."""
     if not f.is_current:
         raise invalid("Documents of an older copy are kept.")
-    st = get_storage()
-    st.delete(x.storage_key)
-    if x.preview_key:
-        st.delete(x.preview_key)
+    _keep_or_delete(db, get_storage(), x, f"{_copy_name(db, f)}_EXTRA_{x.original_name.rsplit('.', 1)[0]}")
     name = x.original_name or "file"
     db.delete(x)
     db.flush()

@@ -450,6 +450,10 @@ class User(Timestamps, Base):
     # apart from the role, which only says what the person can see and change.
     leave_approval: Mapped[str | None] = mapped_column(String(20))
     avatar_key: Mapped[str | None] = mapped_column(String(200))  # profile picture in storage (S, 2026-12-12)
+    # the password made for a new login (or set by the administrator), encrypted, until the person changes it, so
+    # "Send login details" can email it (S, 2026-12-18); when that email last went out
+    initial_password: Mapped[str | None] = mapped_column(Text)
+    login_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     role: Mapped[Role] = relationship(lazy="joined")
     employee: Mapped["Employee | None"] = relationship(lazy="joined", foreign_keys=[employee_id])
     companies: Mapped[list[Company]] = relationship(
@@ -463,6 +467,20 @@ class UserCompanyAccess(Base):
     company_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True
     )
+
+
+class PasswordReset(Base):
+    """A one-time password reset link (S, 2026-12-18): valid for 10 minutes; only a hash of the token is kept."""
+
+    __tablename__ = "password_resets"
+    __table_args__ = (Index("ix_password_resets_user", "user_id"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
 
 
 class RefreshToken(Base):

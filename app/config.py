@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     storage_access_key_id: str = ""
     storage_secret_access_key: str = ""
     storage_region: str = "auto"
+    # email (S, 2026-12-18): Resend. Without a key, emails are written to backend/.mail/ instead (development).
+    resend_api_key: str = ""
+    email_from: str = "HRMS Sabin <hrms@example.com>"
+    email_reply_to: str = ""
+    # the address people open the app at, used in emails, e.g. https://hrms.sabinplastic.com
+    app_url: str = "http://localhost:5173"
 
     @field_validator("database_url", "test_database_url")
     @classmethod

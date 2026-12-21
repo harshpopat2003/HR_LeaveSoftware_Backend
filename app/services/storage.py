@@ -21,7 +21,7 @@ from app.clock import now_utc
 from app.config import get_settings
 from app.rules.file_rules import LINK_SECONDS
 
-_KEY = re.compile(r"^[a-z0-9_]+(/[A-Za-z0-9_-]+)+$")
+_KEY = re.compile(r"^[a-z0-9_]+(/(?!\.)[A-Za-z0-9_.-]+)+$")  # a part may hold a dot (file.pdf), never start with one
 _AUD = "file-link"
 
 

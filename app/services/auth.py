@@ -206,6 +206,7 @@ def change_password(db: Session, user: User, current: str, new: str) -> None:
     if current == new:
         raise AppError(422, "invalid", "The new password must be different.", {"field": "newPassword"})
     user.password_hash = hash_password(new)
+    user.initial_password = None  # their own now: never emailed (S, 2026-12-18)
     revoke_all(db, user.id)
     audit.record(db, user.id, "change_password", "user", user.id)
     db.commit()

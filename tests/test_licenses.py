@@ -51,7 +51,7 @@ def extra(client: TestClient, h: dict[str, str], file_id: int, body: bytes = PDF
     return client.post(f"{API}/license-extras/{s['id']}/finish", headers=h)
 
 
-def test_license_documents_upload_and_renew(client: TestClient, as_hr, as_manager, headers_for) -> None:  # type: ignore[no-untyped-def]
+def test_license_documents_upload_and_renew(client: TestClient, as_hr, as_manager, headers_for, storage) -> None:  # type: ignore[no-untyped-def]
     # S: only Manager and Finance (and the System Administrator) see and manage licenses
     assert client.get(f"{API}/licenses", headers=as_hr).status_code == 403
     assert client.post(f"{API}/licenses", json={"name": "X"}, headers=as_hr).status_code == 403
@@ -106,6 +106,10 @@ def test_license_documents_upload_and_renew(client: TestClient, as_hr, as_manage
     mine = next(x for x in seen["licenses"] if x["id"] == lid)
     assert seen["canManage"] and seen["maxExtras"] == 3 and mine["documents"][0]["current"]["extras"] == []
     assert client.delete(f"{API}/licenses/{lid}", headers=as_manager).status_code == 204
+    # nothing saved is deleted from the bucket: the removed extra, both copies and the old copy's extras (S)
+    kept = sorted(x.name for x in (storage.root / "deleted").rglob("*") if x.is_file())
+    assert len(kept) == 5 and all("_DELETED-" in k for k in kept)
+    assert sum("_OLD-COPY" in k for k in kept) == 3 and sum("_EXTRA_" in k for k in kept) == 3
 
 
 def test_load_tracker_once(db: Session, tmp_path: Path) -> None:

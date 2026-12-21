@@ -29,7 +29,7 @@ from app.config import get_settings
 from app.models import AssetFile, StoredFile, TenancyFile, User
 from app.services.storage import BucketStorage, LocalStorage, Storage, get_storage
 
-PREFIXES = ("employees/", "visit_visas/", "users/", "assets/", "accommodation/")
+PREFIXES = ("employees/", "visit_visas/", "users/", "assets/", "accommodation/", "deleted/")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 TEST_BYTES = b"%PDF-1.4\n% hrms storage check\n"
 
