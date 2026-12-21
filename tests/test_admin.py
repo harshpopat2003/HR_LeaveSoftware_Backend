@@ -30,13 +30,9 @@ def test_users_crud(client: TestClient, as_admin: dict[str, str], db: Session) -
     assert r.status_code == 201, r.text
     u = r.json()
     assert u["allCompanies"] is False and [c["code"] for c in u["companies"]] == ["TRD"]
-    assert client.post("/api/v1/users", json=body | {"email": "other@example.com"}, headers=as_admin).status_code == 409
-    assert (
-        client.post(
-            "/api/v1/users", json=body | {"username": "HR3", "email": "x@example.com"}, headers=as_admin
-        ).status_code
-        == 409
-    )
+    assert u["username"] == "hr3@example.com"  # an email login signs in with its email (S, 2026-12-21)
+    assert client.post("/api/v1/users", json=body, headers=as_admin).status_code == 409
+    assert client.post("/api/v1/users", json=body | {"email": "HR3@Example.com"}, headers=as_admin).status_code == 409
     assert (
         client.post("/api/v1/users", json=body | {"username": "hr4", "password": "short"}, headers=as_admin).status_code
         == 422
@@ -58,7 +54,7 @@ def test_users_crud(client: TestClient, as_admin: dict[str, str], db: Session) -
         == 422
     )
     url = f"/api/v1/users/{u['id']}"
-    assert client.get(url, headers=as_admin).json()["username"] == "hr3"
+    assert client.get(url, headers=as_admin).json()["username"] == "hr3@example.com"
     patched = client.patch(
         url, json={"fullName": "HR Three", "roleId": _role_id(db, "manager")}, headers=as_admin
     ).json()
@@ -169,7 +165,7 @@ def test_roles(client: TestClient, as_admin: dict[str, str], db: Session) -> Non
     assert client.delete(f"/api/v1/roles/{mgr}", headers=as_admin).status_code == 409
     u = client.post(
         "/api/v1/users",
-        json={"username": "aud1", "fullName": "A", "password": "longenough1", "roleId": rid},
+        json={"email": "aud1@example.com", "fullName": "A", "password": "longenough1", "roleId": rid},
         headers=as_admin,
     ).json()
     assert client.delete(f"/api/v1/roles/{rid}", headers=as_admin).status_code == 409
@@ -247,3 +243,30 @@ def test_remove_login(client: TestClient, as_admin: dict[str, str], db: Session)
     assert r.status_code == 200 and r.json() == {"removed": False, "switchedOff": True}
     row = next(u for u in client.get("/api/v1/users", headers=as_admin).json() if u["username"] == "manager")
     assert row["isActive"] is False and row["leaveApproval"] is None
+
+
+def test_login_by_employee_code_or_email(client: TestClient, as_admin: dict[str, str], db: Session) -> None:
+    """S, 2026-12-21: owners and visit visa people sign in with their email; staff with their employee code, which
+    must be an active employee in the app (one login each)."""
+    from app.models import Employee
+
+    mgr = _role_id(db, "manager")
+    owner = {"loginType": "email", "fullName": "Owner", "email": "Owner@Example.com", "password": "longenough1"}
+    r = client.post("/api/v1/users", json=owner | {"roleId": mgr}, headers=as_admin)
+    assert r.status_code == 201 and r.json()["username"] == "owner@example.com" and r.json()["employee"] is None
+    no_mail = owner | {"email": None, "roleId": mgr}
+    assert client.post("/api/v1/users", json=no_mail, headers=as_admin).json()["error"]["details"]["field"] == "email"
+    used = {u for u in db.scalars(select(User.employee_id)) if u}
+    e = next(x for x in db.scalars(select(Employee).where(Employee.status == "active")) if x.id not in used)
+    staff = {"loginType": "employee", "fullName": "X", "password": "longenough1", "roleId": mgr}
+    assert client.post("/api/v1/users", json=staff, headers=as_admin).json()["error"]["details"]["field"] == (
+        "employeeId"
+    )
+    assert client.post("/api/v1/users", json=staff | {"employeeId": 999999}, headers=as_admin).status_code == 422
+    r = client.post("/api/v1/users", json=staff | {"employeeId": e.id, "username": "ignored"}, headers=as_admin)
+    assert r.status_code == 201 and r.json()["username"] == e.emp_no
+    assert client.post("/api/v1/users", json=staff | {"employeeId": e.id}, headers=as_admin).status_code == 409
+    e.status = "left"
+    db.flush()
+    u2 = next(x for x in db.scalars(select(Employee).where(Employee.status == "left")) if x.id not in used)
+    assert client.post("/api/v1/users", json=staff | {"employeeId": u2.id}, headers=as_admin).status_code == 422

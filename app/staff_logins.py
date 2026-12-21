@@ -47,7 +47,8 @@ def _free_email(db: Session, email: str, user: User | None = None) -> bool:
     return other is None or other is user
 
 
-def create(db: Session, data: dict[str, Any]) -> Result:
+def create(db: Session, data: dict[str, Any], others_only: bool = False) -> Result:
+    """others_only: only the email logins in data["others"] (the owners with the admin, S 2026-12-21), no staff."""
     roles = {r.key: r for r in db.scalars(select(Role))}
     for need in [
         "employee",
@@ -57,7 +58,11 @@ def create(db: Session, data: dict[str, Any]) -> Result:
             raise SystemExit(f"The role {need} is missing: run alembic upgrade head first.")
     sheet = {x["empNo"].strip().upper(): x for x in data.get("employees", [])}
     res = Result()
-    staff = db.scalars(select(Employee).where(Employee.status == "active").order_by(Employee.emp_no)).all()
+    staff = (
+        []
+        if others_only
+        else db.scalars(select(Employee).where(Employee.status == "active").order_by(Employee.emp_no)).all()
+    )
     by_no = {e.emp_no: e for e in staff}
     for no, x in sheet.items():
         e = by_no.get(no)
@@ -90,7 +95,12 @@ def create(db: Session, data: dict[str, Any]) -> Result:
         role = x.get("role") or "employee"
         pw = accounts.make_password()
         u = User(
-            username=e.emp_no, full_name=e.full_name, email=email or None, role_id=roles[role].id, employee_id=e.id
+            username=e.emp_no,
+            full_name=e.full_name,
+            email=email or None,
+            role_id=roles[role].id,
+            employee_id=e.id,
+            role_checked=False,  # S, 2026-12-21: the System Administrator assigns the role before emailing
         )
         accounts.set_password(u, pw, keep_to_send=True)
         db.add(u)
@@ -110,7 +120,13 @@ def create(db: Session, data: dict[str, Any]) -> Result:
             continue
         role = o.get("role") or "employee"
         pw = accounts.make_password()
-        u = User(username=username, full_name=o["fullName"].title(), email=email or None, role_id=roles[role].id)
+        u = User(
+            username=username,
+            full_name=o["fullName"].title(),
+            email=email or None,
+            role_id=roles[role].id,
+            role_checked=False,
+        )
         accounts.set_password(u, pw, keep_to_send=True)
         db.add(u)
         db.flush()

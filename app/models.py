@@ -454,6 +454,12 @@ class User(Timestamps, Base):
     # "Send login details" can email it (S, 2026-12-18); when that email last went out
     initial_password: Mapped[str | None] = mapped_column(Text)
     login_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # S, 2026-12-21: a password made by the app or the administrator must be changed at the first sign-in
+    must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    # the System Administrator assigned the role (logins made by the import command start unchecked); login
+    # details are emailed only once it is checked
+    role_checked: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    tour_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the welcome tour
     role: Mapped[Role] = relationship(lazy="joined")
     employee: Mapped["Employee | None"] = relationship(lazy="joined", foreign_keys=[employee_id])
     companies: Mapped[list[Company]] = relationship(

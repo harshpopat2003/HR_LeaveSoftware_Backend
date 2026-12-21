@@ -43,6 +43,8 @@ def me(db: Session, user: User) -> S.MeOut:
         approves_assets=p.is_admin or p.can("assets.approve") or _asset_approver(user),
         subtitle=_subtitle(user),
         avatar_url=avatars.url(user),
+        first_sign_in=user.must_change_password,
+        show_tour=user.tour_seen_at is None and not user.must_change_password,
     )
 
 
@@ -207,6 +209,7 @@ def change_password(db: Session, user: User, current: str, new: str) -> None:
         raise AppError(422, "invalid", "The new password must be different.", {"field": "newPassword"})
     user.password_hash = hash_password(new)
     user.initial_password = None  # their own now: never emailed (S, 2026-12-18)
+    user.must_change_password = False
     revoke_all(db, user.id)
     audit.record(db, user.id, "change_password", "user", user.id)
     db.commit()

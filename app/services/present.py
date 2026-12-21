@@ -336,4 +336,6 @@ def user_out(u: User) -> S.UserOut:
         credentials_waiting=bool(u.initial_password),
         reset_link_sent_at=accounts.last_reset_sent(db, u.id) if db is not None else None,
         reset_link_again_at=accounts.next_reset_at(db, u.id) if db is not None else None,
+        role_checked=u.role_checked,
+        first_sign_in_due=u.must_change_password,
     )

@@ -26,6 +26,8 @@ python -m app.seed --employee-login SPE097 [--employee-password X]   a login wit
                                         and assets. A random password is printed once when none is given.
 python -m app.seed --logins             also create the manager, hr1 and hr2 logins with random passwords
 python -m app.seed --logins --logins-password X   the same, all three with password X
+python -m app.seed --owner-logins owners.json --passwords-out Login_Passwords.xlsx   the owners' email logins
+                                        (Manager role, username = email), e.g. in the same run as the admin
 python -m app.seed --staff-logins FILE --passwords-out Login_Passwords.xlsx   a login for every active category A
                                         employee (username = employee code, own strong password) and the owners,
                                         emails from FILE (made by import/build_staff_logins.py); new passwords are
@@ -950,15 +952,27 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
     ap.add_argument("--logins-password", help="password for manager, hr1 and hr2 instead of random ones")
     ap.add_argument("--staff-logins", type=Path, help="JSON from import/build_staff_logins.py: SPE and owner logins")
     ap.add_argument("--passwords-out", type=Path, help="Excel file the new staff passwords are added to")
+    ap.add_argument(
+        "--owner-logins", type=Path, help="JSON with the owners' email logins (import/owners.json), made with the admin"
+    )
     args = ap.parse_args()
-    if args.staff_logins and not args.passwords_out:
-        ap.error("--staff-logins needs --passwords-out, so the new passwords are saved")
+    if (args.staff_logins or args.owner_logins) and not args.passwords_out:
+        ap.error("--staff-logins and --owner-logins need --passwords-out, so the new passwords are saved")
     if args.demo and args.data:
         ap.error("use --demo or --data, not both")
     if args.leave_salary and args.replace_leave_salary:
         ap.error("use --leave-salary or --replace-leave-salary, not both")
     with SessionLocal() as db:
         generated = run(db, args.demo, args.admin_password)
+        owners = None
+        if args.owner_logins:
+            from app import staff_logins
+
+            owners = staff_logins.create(
+                db, json.loads(args.owner_logins.read_text(encoding="utf-8")), others_only=True
+            )
+            staff_logins.write_excel(db, args.passwords_out, owners, today())
+            db.commit()
         made = seed_logins(db, args.logins_password) if args.logins and not args.demo else {}
         loaded = None
         if args.data:
@@ -1019,6 +1033,9 @@ def main() -> None:  # pragma: no cover - thin command line wrapper, run() is te
             staff_logins.write_excel(db, args.passwords_out, staff, today())  # saved before the commit: never lost
         db.commit()
     print("Seed done.")  # noqa: T201
+    if owners is not None:
+        print(f"Owner logins made: {', '.join(m.username for m in owners.made) or 'none'}, "  # noqa: T201
+              f"already there: {owners.already}. Passwords in {args.passwords_out}.")  # fmt: skip
     if staff is not None:
         print(f"Staff logins made: {len(staff.made)}, already there: {staff.already}")  # noqa: T201
         print(f"Passwords saved in {args.passwords_out} (keep this file private).")  # noqa: T201

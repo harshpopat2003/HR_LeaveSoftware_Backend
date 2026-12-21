@@ -5,7 +5,7 @@ from app import schemas as S
 from app.config import get_settings
 from app.db import get_db
 from app.deps import Principal, current_principal
-from app.services import accounts, auth, avatars
+from app.services import accounts, auth, avatars, tour
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -109,6 +109,19 @@ def change_password(
     resp = Response(status_code=204)
     resp.delete_cookie(COOKIE, path=COOKIE_PATH)
     return resp
+
+
+@router.get("/me/tour", response_model=S.TourOut)
+def get_tour(p: Principal = Depends(current_principal)) -> S.TourOut:
+    """The welcome tour for this login: one stop for each page its role can open (S, 2026-12-21)."""
+    return tour.steps_for(p)
+
+
+@router.post("/me/tour/seen", response_model=S.MeOut)
+def tour_seen(p: Principal = Depends(current_principal), db: Session = Depends(get_db)) -> S.MeOut:
+    """The person finished or skipped the welcome tour: it does not start again by itself."""
+    tour.mark_seen(db, p.user)
+    return auth.me(db, p.user)
 
 
 @router.get("/me", response_model=S.MeOut)

@@ -55,6 +55,8 @@ def set_password(user: User, password: str, keep_to_send: bool) -> None:
     """Sets a password. keep_to_send: made by the app or the administrator, so it may be emailed to the person."""
     user.password_hash = hash_password(password)
     user.initial_password = _fernet().encrypt(password.encode()).decode() if keep_to_send else None
+    # S, 2026-12-21: a password someone else chose must be changed at the next sign-in
+    user.must_change_password = keep_to_send
     user.failed_logins = 0
     user.locked_until = None
 
@@ -89,6 +91,9 @@ def send_login_details(db: Session, p: Principal, user_ids: list[int]) -> list[d
             continue
         if not has_email(u):
             out.append({**line, "status": "skipped", "message": "No email on this login."})
+            continue
+        if not u.role_checked:  # S, 2026-12-21
+            out.append({**line, "status": "skipped", "message": "Assign a role first (Edit)."})
             continue
         password = initial_password(u)
         fresh = password is None

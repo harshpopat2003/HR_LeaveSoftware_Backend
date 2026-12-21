@@ -71,9 +71,16 @@ def current_principal(
     user = db.get(User, user_id)
     if user is None or not user.is_active:
         raise unauthorized
+    if user.must_change_password and not request.url.path.endswith(_FIRST_SIGN_IN_PATHS):
+        # S, 2026-12-21: a password made by the app or the administrator must be changed before anything else
+        raise AppError(403, "password_change_required", "Choose your own password first.")
     p = principal_for(user)
     request.state.principal = p
     return p
+
+
+# what a login may use before it has chosen its own password
+_FIRST_SIGN_IN_PATHS = ("/auth/me", "/auth/change-password")
 
 
 def require(permission: str) -> Callable[..., Principal]:

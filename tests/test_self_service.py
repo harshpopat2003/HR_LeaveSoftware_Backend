@@ -104,10 +104,14 @@ def test_admin_links_a_login_to_an_employee(client: TestClient, db: Session, as_
     }
     again = body | {"username": "spe156b", "employeeId": e.id}
     assert client.post(f"{API}/users", json=again, headers=as_admin).status_code == 409  # one login per employee
-    # another role is not linked to an employee
+    assert r.json()["username"] == "SPE156"  # the username is the employee code (S, 2026-12-21)
+    # another role keeps the employee (an SPE can be HR or Manager); the employee itself cannot change
     uid = r.json()["id"]
     r = client.patch(f"{API}/users/{uid}", json={"roleId": _role_id(db, "hr")}, headers=as_admin)
-    assert r.status_code == 200 and r.json()["employee"] is None
+    assert r.status_code == 200 and r.json()["employee"]["empNo"] == "SPE156"
+    other = emp("SPW004")
+    r = client.patch(f"{API}/users/{uid}", json={"employeeId": other.id}, headers=as_admin)
+    assert r.status_code == 422 and r.json()["error"]["details"]["field"] == "employeeId"
     # the admin role does not get the employee's own permission
     admin = db.scalar(select(User).where(User.username == "admin"))
     assert admin is not None

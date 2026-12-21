@@ -11,7 +11,6 @@ from app.deps import Principal, current_principal, ensure_company, require
 from app.errors import conflict, forbidden, invalid, not_found
 from app.models import AuditLog, Company, Employee, Permission, Role, RolePermission, RuleSet, User, UserCompanyAccess
 from app.rules.leave_rules import RulesConfig
-from app.security import hash_password
 from app.services import accounts, audit, present
 from app.services import rules as rules_svc
 from app.services.auth import revoke_all
@@ -60,19 +59,27 @@ def _own_login(role: Role) -> bool:
 
 
 def _link_employee(db: Session, u: User, role: Role, employee_id: int | None) -> None:
-    """An employee's own login (Employee, Head of department) must belong to one employee, and an employee has at
-    most one login. Other roles are not linked to an employee."""
-    if not _own_login(role):
+    """A login made from an employee code belongs to that employee (one login per employee); its username is the
+    code. An employee's own login (Employee, Head of department) must be one of these. Email logins (owners, visit
+    visa people) belong to no employee (S, 2026-12-21)."""
+    if employee_id is None:
+        if _own_login(role):
+            raise invalid(
+                f"A {role.name} login must be made from an employee code. Choose the employee.",
+                {"field": "employeeId"},
+            )
         u.employee_id = None
         return
-    if employee_id is None:
-        raise invalid("Choose the employee this login is for.", {"field": "employeeId"})
-    if db.get(Employee, employee_id) is None:
-        raise invalid("Unknown employee.", {"field": "employeeId"})
+    e = db.get(Employee, employee_id)
+    if e is None:
+        raise invalid("This employee code is not in the app.", {"field": "employeeId"})
+    if e.status != "active":
+        raise invalid(f"{e.emp_no} {e.full_name} is not an active employee.", {"field": "employeeId"})
     other = db.scalar(select(User.username).where(User.employee_id == employee_id, User.id != u.id))
     if other:
-        raise conflict(f"This employee already has a login ({other}).")
+        raise conflict(f"{e.emp_no} already has a login ({other}).")
     u.employee_id = employee_id
+    u.username = e.emp_no
 
 
 def _check_approval(u: User, role: Role) -> None:
@@ -102,14 +109,27 @@ def create_user(
     body: S.UserIn, p: Principal = Depends(require("users.manage")), db: Session = Depends(get_db)
 ) -> S.UserOut:
     role = _role(db, body.role_id)
+    kind = body.login_type or ("employee" if body.employee_id is not None or _own_login(role) else "email")
+    if kind == "email" and _own_login(role):
+        raise invalid(f"A {role.name} login must be made from an employee code.", {"field": "employeeId"})
+    if kind == "email":
+        if not body.email:
+            raise invalid("Type the email this person signs in with.", {"field": "email"})
+        if body.employee_id is not None:
+            raise invalid("An email login is not linked to an employee.", {"field": "employeeId"})
+    elif body.employee_id is None:
+        raise invalid("Choose the employee code this login is for.", {"field": "employeeId"})
+    email = str(body.email).lower() if body.email else None
     u = User(
-        username=body.username,
+        username=email or "",  # an employee login gets its employee code in _link_employee
         full_name=body.full_name,
-        email=body.email,
-        password_hash=hash_password(body.password),
+        email=email,
+        password_hash="",
         role_id=role.id,
+        role_checked=True,
         leave_approval=body.leave_approval,
     )
+    accounts.set_password(u, body.password, keep_to_send=True)  # emailed later; changed at the first sign-in
     u.companies = _companies(db, body.company_ids)
     _link_employee(db, u, role, body.employee_id)
     _check_approval(u, role)
@@ -143,11 +163,22 @@ def update_user(
     if "full_name" in changes and changes["full_name"]:
         u.full_name = changes["full_name"]
     if "email" in changes:
-        u.email = changes["email"]
+        u.email = str(changes["email"]).lower() if changes["email"] else None
+        if u.employee_id is None and "@" in u.username:  # an email login signs in with its email
+            if not u.email:
+                raise invalid("An email login needs its email.", {"field": "email"})
+            u.username = u.email
     if changes.get("role_id"):
         u.role_id = _role(db, changes["role_id"]).id
-    if changes.get("role_id") or "employee_id" in changes:
-        _link_employee(db, u, _role(db, u.role_id), changes.get("employee_id", u.employee_id))
+        u.role_checked = True  # the System Administrator assigned the role (S, 2026-12-21)
+    if "employee_id" in changes and changes["employee_id"] != u.employee_id:
+        raise invalid(
+            "The employee of a login cannot change (the username is the employee code). Remove the login and add "
+            "a new one.",
+            {"field": "employeeId"},
+        )
+    if changes.get("role_id"):
+        _link_employee(db, u, _role(db, u.role_id), u.employee_id)
     if "leave_approval" in changes:
         u.leave_approval = changes["leave_approval"]
     if changes.get("is_active") is not None:

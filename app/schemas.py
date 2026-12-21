@@ -104,6 +104,24 @@ class MeOut(Camel):
     # the line under the name in the sidebar: "SPE122 · SALES EXECUTIVE" for an employee's login, else the role
     subtitle: str = ""
     avatar_url: str | None = None  # profile picture (optional), a link that lasts 12 hours
+    # S, 2026-12-21: the first sign-in shows only "Choose your password", then the welcome tour
+    first_sign_in: bool = False  # must choose their own password before anything else
+    show_tour: bool = False
+
+
+class TourStep(Camel):
+    """One stop of the welcome tour: a page the person can use, what it is for and where it is in the menu."""
+
+    path: str
+    title: str
+    where: str  # the place in the menu, e.g. "People, then Employees"
+    text: str
+    points: list[str] = []
+
+
+class TourOut(Camel):
+    intro: str
+    steps: list[TourStep]
 
 
 class AvatarStartIn(CamelIn):
@@ -983,14 +1001,19 @@ class UserOut(Camel):
     credentials_waiting: bool = False  # a password made by the app or the administrator is waiting to be emailed
     reset_link_sent_at: datetime | None = None  # the last password reset link emailed to this login
     reset_link_again_at: datetime | None = None  # a new link can be sent only from this time (10 minutes after)
+    role_checked: bool = True  # False: made by the import command, the System Administrator must assign the role
+    first_sign_in_due: bool = False  # still has the password made for it (has not chosen their own yet)
 
 
 LeaveApproval = Literal["manager", "hr", "finance"]
 
 
 class UserIn(CamelIn):
-    # the employee code (SPE121); people without one sign in with their email (S, 2026-12-18)
-    username: str = Field(min_length=3, max_length=100, pattern=r"^[A-Za-z0-9._@+\-]+$")
+    # S, 2026-12-21: a login is either for an employee (username = their employee code, set by the server from the
+    # employee) or by email (owners, visit visa people: username = the email). Left out: employee when an employee
+    # is given, else email.
+    login_type: Literal["employee", "email"] | None = None
+    username: str = Field("", max_length=100)  # ignored: the server sets it from the employee code or the email
     full_name: str = Field(min_length=1, max_length=150)
     email: EmailStr | None = None
     password: str = Field(min_length=8, max_length=200)
