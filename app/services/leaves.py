@@ -277,6 +277,8 @@ def signable_steps(db: Session, p: Principal, lv: LeaveRequest) -> list[str]:
         return can_open
     if any(a.decided_by == p.id for a in lv.approvals):
         return []  # the same person cannot approve for two departments
+    if p.user.employee_id is not None and p.user.employee_id == lv.employee_id:
+        return []  # S, 2026-12-22: approvers sign in with their own employee code; nobody approves their own leave
     if "hod" in can_open:
         return ["hod"] if p.can(heads.HEAD_PERMISSION) and heads.heads_of(p.user.employee_id, lv.employee) else []
     st = p.leave_step

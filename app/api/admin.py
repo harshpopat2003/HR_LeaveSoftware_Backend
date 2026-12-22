@@ -93,10 +93,15 @@ def _link_employee(db: Session, u: User, role: Role, employee_id: int | None) ->
     u.username = e.emp_no
 
 
+# S, 2026-12-22: staff in Finance, HR or management sign in with their own employee code and may still approve
+# leave; only the plain Employee and Head of department roles never give the Manager / HR / Finance approval
+NO_LEAVE_APPROVAL = (EMPLOYEE_ROLE, "head_of_department")
+
+
 def _check_approval(u: User, role: Role) -> None:
-    if u.leave_approval and _own_login(role):
+    if u.leave_approval and role.key in NO_LEAVE_APPROVAL:
         raise invalid(
-            "An employee's own login cannot approve leave as Manager, HR or Finance. A head of department approves "
+            f"A {role.name} login cannot approve leave as Manager, HR or Finance. A head of department approves "
             "their team's leave first.",
             {"field": "leaveApproval"},
         )
