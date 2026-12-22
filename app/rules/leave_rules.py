@@ -63,6 +63,8 @@ class RulesConfig(BaseModel):
     ticketCycleYears: TicketCycle = TicketCycle()
     ticketByCategoryDefault: TicketDefault = TicketDefault()
     ticketDueWarningDays: int = Field(60, ge=0, le=365)
+    # S, 2026-12-22: an employee applying from their own portal must ask for annual leave this many days ahead
+    annualNoticeDays: int = Field(45, ge=0, le=365)
     passportWarnDays: int = Field(90, ge=0, le=730)
     emiratesIdWarnDays: int = Field(60, ge=0, le=730)
     visitVisaWarnDays: int = Field(30, ge=0, le=730)
@@ -403,6 +405,18 @@ def document_status(
     if left <= warn_days(doc_type, rules):
         return left, "soon"
     return left, "ok"
+
+
+def notice_error(code: str, start: date, today: date, rules: RulesConfig = DEFAULT_RULES) -> str | None:
+    """S, 2026-12-22: annual leave applied for from the employee's own portal must start at least annualNoticeDays
+    after today. HR's form and a head of department recording a team leave are not held to it (urgent cases)."""
+    n = rules.annualNoticeDays
+    if code != "annual" or n <= 0 or start >= today + timedelta(days=n):
+        return None
+    return (
+        f"Annual leave must be applied for at least {n} days ahead. The earliest start date you can choose today is "
+        f"{(today + timedelta(days=n)).strftime('%d %b %Y')}. For an urgent leave, ask HR."
+    )
 
 
 def next_leave_plan(category: str, end: date, rules: RulesConfig = DEFAULT_RULES) -> date:

@@ -14,10 +14,11 @@ from app.db import get_db
 from app.deps import Principal, require
 from app.errors import conflict, invalid, not_found
 from app.models import Asset, AssetCategory, AssetMovement, Employee, LeaveRequest
+from app.rules import leave_rules as R
 from app.services import asset_files, audit, present, refs
 from app.services import employees as emp_svc
 from app.services import leaves as leave_svc
-from app.services.rules import RulesCache
+from app.services.rules import RulesCache, for_company
 
 router = APIRouter(prefix="/self", tags=["self"])
 
@@ -196,6 +197,10 @@ def preview_my_leave(
     if body.end_date < body.start_date:
         v.errors.append("The last day is before the first day.")
         v.ok = False
+    notice = R.notice_error(lt.code, body.start_date, clock.today(), for_company(db, e.company_id))
+    if notice:
+        v.errors.insert(0, notice)
+        v.ok = False
     return S.ValidationOut(ok=v.ok, errors=v.errors, warnings=v.warnings, days=v.days)
 
 
@@ -211,6 +216,11 @@ def apply_for_leave(
         raise invalid("The last day is before the first day.", {"field": "endDate"})
     if not body.contact_home.strip():
         raise invalid("Give a contact number for while you are away.", {"field": "contactHome"})
+    notice = R.notice_error(
+        leave_svc.leave_type(db, body.leave_type).code, body.start_date, clock.today(), for_company(db, e.company_id)
+    )
+    if notice:
+        raise invalid(notice, {"field": "startDate"})
     leave_svc.check_cover(db, e, body.alternate_employee_id, body.alternate_visit_visa_id)
     lv, warnings = leave_svc.create(db, p, e, _as_leave(e, body))
     db.commit()

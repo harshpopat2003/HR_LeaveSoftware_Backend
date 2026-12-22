@@ -167,3 +167,24 @@ def test_employee_applies_for_leave_and_sees_own_asset(
     assert r.status_code == 200, r.text
     d = r.json()
     assert d["asset"]["code"] == "LAP-911" and [m["kind"] for m in d["history"]] == ["assigned"]
+
+
+def test_annual_leave_needs_45_days_notice(client: TestClient, db: Session, as_hr, emp, headers_for) -> None:
+    """S, 2026-12-22: from their own portal, annual leave must start at least 45 days after today (2026-11-27)."""
+    me_emp = emp("SPW004")
+    seed_employee_login(db, "SPW004", "Secret-123")
+    db.flush()
+    h = headers_for("spw004")
+    body = {"leaveType": "annual", "startDate": "2027-01-10", "endDate": "2027-01-12", "contactHome": "+91 98"}
+    r = client.post(f"{API}/self/leaves/preview", json=body, headers=h).json()
+    assert not r["ok"] and "45 days ahead" in r["errors"][0] and "11 Jan 2027" in r["errors"][0]
+    assert client.post(f"{API}/self/leaves", json=body, headers=h).status_code == 422
+    ok = body | {"startDate": "2027-01-11", "endDate": "2027-01-12"}
+    assert not any(
+        "days ahead" in e for e in client.post(f"{API}/self/leaves/preview", json=ok, headers=h).json()["errors"]
+    )
+    # other leave types and HR's own form are not held to it
+    soon = body | {"leaveType": "emergency"}
+    assert client.post(f"{API}/self/leaves", json=soon, headers=h).status_code == 201
+    hr = {"employeeId": me_emp.id, "leaveType": "annual", "startDate": "2026-12-20", "endDate": "2026-12-21"}
+    assert client.post(f"{API}/leaves", json=hr, headers=as_hr).status_code == 201

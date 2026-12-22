@@ -180,3 +180,20 @@ def test_seed_head_login_and_team(db: Session) -> None:
     db.refresh(member)
     assert member.head_id == head.id
     assert seed_head(db, head.emp_no, (member.emp_no,))["password"] is None  # once
+
+
+def test_branch_head_in_ksa_then_uae_departments(client: TestClient, db: Session, as_hr, headers_for) -> None:  # type: ignore[no-untyped-def]
+    """S, 2026-12-22: KSA / Qatar leaves go to a head of department in the branch first, then HR, Finance and the
+    Manager in the UAE."""
+    head, member = _free_employees(db, 2)
+    head.country = member.country = "KSA"
+    db.flush()
+    hh = headers_for(_make_head(db, head))
+    assert (
+        client.put(f"{API}/heads/{head.id}/team", json={"employeeIds": [member.id]}, headers=as_hr).status_code == 200
+    )
+    t = clock.today()
+    lv = _leave(client, as_hr, member, (t + timedelta(days=50)).isoformat(), (t + timedelta(days=52)).isoformat())
+    assert [x["step"] for x in lv["approvals"]] == ["hod", "hr", "finance", "manager"]
+    ok = client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={}, headers=hh)
+    assert ok.status_code == 200 and ok.json()["approvals"][0]["status"] == "approved"
