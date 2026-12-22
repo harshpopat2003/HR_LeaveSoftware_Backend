@@ -1256,6 +1256,13 @@ class JoiningForm(CamelIn):
     bank_name: str = Field("", max_length=100)
     bank_iban: str = Field("", max_length=40)
     bank_address: str = Field("", max_length=200)
+    # S, 2026-12-22: home country bank details on the detail form too (copied to the employee on Make employee)
+    home_bank_account_no: str = Field("", max_length=40)
+    home_bank_holder: str = Field("", max_length=120)
+    home_bank_name: str = Field("", max_length=120)
+    home_bank_branch: str = Field("", max_length=200)
+    home_bank_code: str = Field("", max_length=40)
+    home_bank_currency: str = Field("", max_length=10)
     documents_submitted: str = Field("", max_length=500)
     dependants: list[Dependant] = Field(default_factory=list, max_length=10)
 

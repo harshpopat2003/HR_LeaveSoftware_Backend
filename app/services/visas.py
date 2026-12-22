@@ -31,7 +31,8 @@ VISIT_PREFIX = "SPV"
 
 def _next(codes: list[str], prefix: str) -> str:
     nums = [int(m.group(1)) for c in codes if (m := re.fullmatch(rf"{prefix}(\d+)", c.upper()))]
-    width = max((len(c) - len(prefix) for c in codes if c.upper().startswith(prefix)), default=3)
+    # only codes that are the prefix plus digits set the width: SPWC001 (KSA) must not make SPW0231 (S, 2026-12-22)
+    width = max((len(c) - len(prefix) for c in codes if re.fullmatch(rf"{prefix}\d+", c.upper())), default=3)
     return f"{prefix}{(max(nums, default=0) + 1):0{width}d}"
 
 

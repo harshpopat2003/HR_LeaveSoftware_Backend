@@ -218,15 +218,26 @@ def test_joining_form(client: TestClient, as_hr: dict[str, str]) -> None:
         "bankName": "ADCB",
         "bankIban": "AE07 0331 2345 6789 0123 456",
         "dependants": [{"name": "Anu", "relation": "Wife", "age": "30", "profession": ""}],
+        "homeBankAccountNo": "123456789012",  # S, 2026-12-22: home country bank on the detail form
+        "homeBankCode": "SBIN0001234",
+        "homeBankCurrency": "INR",
     }
     r = client.put(f"{V}/{v['id']}/joining-form", headers=as_hr, json=form)
     assert r.status_code == 200, r.text
     jf = r.json()["joiningForm"]
     assert jf["dateOfBirth"] == "1990-05-04" and jf["bankIban"] == "AE070331234567890123456"
-    assert jf["dependants"][0]["relation"] == "Wife"
+    assert jf["dependants"][0]["relation"] == "Wife" and jf["homeBankCode"] == "SBIN0001234"
     # saving the visit visa details keeps the form
     again = client.get(f"{V}/{v['id']}", headers=as_hr).json()
     assert again["joiningForm"]["visaType"] == "Employment"
     # a wrong IBAN is refused
     bad = client.put(f"{V}/{v['id']}/joining-form", headers=as_hr, json={"bankIban": "AE070331234567890123457"})
     assert bad.status_code == 422
+
+
+def test_next_number_ignores_longer_prefixes(client: TestClient, as_hr: dict[str, str], db: Session) -> None:
+    """S, 2026-12-22: a KSA code like SPWC001 made the next UAE worker number SPW0034 instead of SPW034."""
+    from app.services.visas import _next
+
+    assert _next(["SPW230", "SPWC001", "SPW010"], "SPW") == "SPW231"
+    assert _next(["SPWC001"], "SPW") == "SPW001"
