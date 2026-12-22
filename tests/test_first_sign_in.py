@@ -71,6 +71,14 @@ def test_tour_is_different_for_each_role(client: TestClient, db: Session, header
     admin_paths = [s["path"] for s in admin["steps"]]
     assert "/settings/users" in admin_paths and "/approvals" in admin_paths and "/me" not in admin_paths
 
+    steps = {s["path"]: s for s in admin["steps"]}
+    assert steps["/employees"]["spots"][0]["target"] == "nav" and len(steps["/approvals"]["demos"]) == 2
+
+    hr = {s["path"]: s for s in client.get(f"{AUTH}/me/tour", headers=headers_for("hr1")).json()["steps"]}
+    demo = hr["/approvals"]["demos"][0]
+    assert demo["formTitle"] == "What HR fills in" and any(f["required"] for f in demo["fields"])
+    assert [x["state"] for x in demo["chain"] if x["you"]] == ["Your turn"]
+
     seed_employee_login(db, "SPW004")
     own = [s["path"] for s in client.get(f"{AUTH}/me/tour", headers=headers_for("spw004")).json()["steps"]]
     assert own[0] == "/me" and "/me/leave" in own and "/dashboard" not in own and "/employees" not in own

@@ -109,14 +109,55 @@ class MeOut(Camel):
     show_tour: bool = False
 
 
+class TourSpot(Camel):
+    """One thing the tour points at on the page: target names a place the frontend knows (nav, actions, filters,
+    figures, search, list)."""
+
+    target: str
+    title: str
+    text: str
+
+
+class TourField(Camel):
+    label: str
+    value: str
+    required: bool = False
+    hint: str = ""
+
+
+class TourFact(Camel):
+    label: str
+    value: str
+
+
+class TourLink(Camel):
+    label: str
+    state: str
+    you: bool = False
+
+
+class TourDemo(Camel):
+    """A sample screen (example data): how a request looks and what this kind of user fills in."""
+
+    title: str
+    intro: str
+    heading: str
+    facts: list[TourFact] = []
+    chain: list[TourLink] = []
+    form_title: str = ""
+    fields: list[TourField] = []
+    actions: list[str] = []
+    footnote: str = ""
+
+
 class TourStep(Camel):
-    """One stop of the welcome tour: a page the person can use, what it is for and where it is in the menu."""
+    """One chapter of the welcome tour: a page, the things on it to point at, and maybe a sample screen."""
 
     path: str
     title: str
-    where: str  # the place in the menu, e.g. "People, then Employees"
-    text: str
-    points: list[str] = []
+    where: str  # the place in the menu, e.g. "Menu, People, then Employees"
+    spots: list[TourSpot]
+    demos: list[TourDemo] = []  # sample screens, shown after the spots
 
 
 class TourOut(Camel):
