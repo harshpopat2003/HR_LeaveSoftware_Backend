@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from app.errors import invalid
 
 MIN_LENGTH = 8
-COMMON = ("password", "passw0rd", "welcome", "qwerty", "asdf", "letmein", "admin", "sabin", "hrms", "iloveyou")
 _ALPHABETS = ("abcdefghijklmnopqrstuvwxyz", "0123456789", "qwertyuiop", "asdfghjkl", "zxcvbnm")
 
 
@@ -34,13 +33,9 @@ def _has_series(pw: str, n: int = 3) -> bool:
     return False
 
 
-def _personal_bits(username: str, full_name: str) -> list[str]:
-    bits = [username.split("@")[0]] + full_name.split()
-    return [b.lower() for b in bits if len(b) >= 3]
-
-
 def check(password: str, username: str = "", full_name: str = "") -> list[Rule]:
-    low = password.lower()
+    """username / full_name are kept for callers; S, 2026-12-22 removed the "not your name" and "no common words"
+    rules."""
     return [
         Rule("length", f"At least {MIN_LENGTH} characters", len(password) >= MIN_LENGTH),
         Rule("upper", "A capital letter (A to Z)", bool(re.search(r"[A-Z]", password))),
@@ -50,10 +45,6 @@ def check(password: str, username: str = "", full_name: str = "") -> list[Rule]:
         Rule("series", "No series like 123, 987 or abc", bool(password) and not _has_series(password)),
         Rule("repeat", "No character three times in a row, like aaa or 111", bool(password)
              and not re.search(r"(.)\1\1", password)),
-        Rule("personal", "Not your name or username", bool(password)
-             and not any(b in low for b in _personal_bits(username, full_name))),
-        Rule("common", "No common words like password, welcome, qwerty or sabin", bool(password)
-             and not any(w in low for w in COMMON)),
     ]  # fmt: skip
 
 
