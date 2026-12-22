@@ -126,7 +126,7 @@ def test_logout_revokes_refresh_token(client: TestClient) -> None:
 def test_change_password(client: TestClient, as_hr: dict[str, str]) -> None:
     url = "/api/v1/auth/change-password"
     assert (
-        client.post(url, json={"currentPassword": "bad", "newPassword": "brand-new-1"}, headers=as_hr).status_code
+        client.post(url, json={"currentPassword": "bad", "newPassword": "Brand-New-41"}, headers=as_hr).status_code
         == 422
     )
     assert (
@@ -137,11 +137,11 @@ def test_change_password(client: TestClient, as_hr: dict[str, str]) -> None:
         == 422
     )
     assert (
-        client.post(url, json={"currentPassword": "demo123", "newPassword": "brand-new-1"}, headers=as_hr).status_code
+        client.post(url, json={"currentPassword": "demo123", "newPassword": "Brand-New-41"}, headers=as_hr).status_code
         == 204
     )
     assert login(client, "hr1", "demo123").status_code == 401
-    assert login(client, "hr1", "brand-new-1").status_code == 200
+    assert login(client, "hr1", "Brand-New-41").status_code == 200
 
 
 def test_unknown_body_fields_are_refused(client: TestClient) -> None:

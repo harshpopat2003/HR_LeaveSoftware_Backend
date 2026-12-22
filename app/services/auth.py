@@ -12,7 +12,7 @@ from app.deps import principal_for, visible_companies
 from app.errors import AppError
 from app.models import Company, RefreshToken, User
 from app.security import create_access_token, hash_password, hash_token, new_refresh_token, verify_password
-from app.services import audit, avatars
+from app.services import audit, avatars, password_rules
 
 # Verified against when the username does not exist, so a wrong username takes as long as a wrong password.
 _DUMMY_HASH = hash_password("not-a-real-password")
@@ -207,6 +207,7 @@ def change_password(db: Session, user: User, current: str, new: str) -> None:
         raise AppError(422, "invalid", "The current password is wrong.", {"field": "currentPassword"})
     if current == new:
         raise AppError(422, "invalid", "The new password must be different.", {"field": "newPassword"})
+    password_rules.require(new, user.username, user.full_name)
     user.password_hash = hash_password(new)
     user.initial_password = None  # their own now: never emailed (S, 2026-12-18)
     user.must_change_password = False

@@ -1,15 +1,20 @@
 from fastapi import APIRouter, Cookie, Depends, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.config import get_settings
 from app.db import get_db
 from app.deps import Principal, current_principal
-from app.services import accounts, auth, avatars, tour
+from app.errors import AppError
+from app.models import User
+from app.security import decode_access_token
+from app.services import accounts, auth, avatars, password_rules, tour
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 COOKIE = "hr_refresh"
+_bearer = HTTPBearer(auto_error=False)
 COOKIE_PATH = "/api/v1/auth"
 
 
@@ -87,6 +92,33 @@ def remove_avatar(p: Principal = Depends(current_principal), db: Session = Depen
     avatars.remove(db, p.user)
     db.commit()
     return auth.me(db, p.user)
+
+
+@router.post("/password-check", response_model=S.PasswordCheckOut)
+def password_check(
+    body: S.PasswordCheckIn,
+    db: Session = Depends(get_db),
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> S.PasswordCheckOut:
+    """Which password rules the typed password meets, for the live checklist (S, 2026-12-22). Nothing is saved."""
+    who = _who(db, body.token, creds)
+    rules = password_rules.check(body.password, who.username if who else "", who.full_name if who else "")
+    return S.PasswordCheckOut(
+        ok=all(r.met for r in rules), rules=[S.PasswordRuleOut(key=r.key, label=r.label, met=r.met) for r in rules]
+    )
+
+
+def _who(db: Session, token: str, creds: HTTPAuthorizationCredentials | None) -> User | None:
+    """The login the password is for: from a reset link token, or the signed-in person. None if neither."""
+    if token:
+        try:
+            return accounts.reset_user(db, token)
+        except AppError:
+            return None
+    if creds is not None and creds.scheme.lower() == "bearer":
+        uid = decode_access_token(creds.credentials)
+        return db.get(User, uid) if uid is not None else None
+    return None
 
 
 @router.get("/reset-password/{token}", response_model=S.ResetLinkCheckOut)

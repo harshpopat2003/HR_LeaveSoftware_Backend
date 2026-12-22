@@ -48,6 +48,25 @@ class ChangePasswordIn(CamelIn):
     new_password: str = Field(min_length=8, max_length=200)
 
 
+class PasswordCheckIn(CamelIn):
+    """A password being typed, to show which rules it meets. With the reset link token, or signed in, the name and
+    username of that login are checked too."""
+
+    password: str = Field("", max_length=200)
+    token: str = Field("", max_length=200)
+
+
+class PasswordRuleOut(Camel):
+    key: str
+    label: str
+    met: bool
+
+
+class PasswordCheckOut(Camel):
+    ok: bool
+    rules: list[PasswordRuleOut]
+
+
 class RoleRef(Camel):
     id: int
     key: str

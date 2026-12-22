@@ -26,7 +26,7 @@ from app.deps import Principal
 from app.errors import AppError, invalid
 from app.models import PasswordReset, User
 from app.security import hash_password
-from app.services import audit, mailer
+from app.services import audit, mailer, password_rules
 from app.services.auth import revoke_all
 
 RESET_MINUTES = 10
@@ -201,6 +201,11 @@ def _valid_reset(db: Session, token: str) -> tuple[PasswordReset, User]:
     return r, u
 
 
+def reset_user(db: Session, token: str) -> User:
+    """The login a valid reset link is for (to check a new password against its name)."""
+    return _valid_reset(db, token)[1]
+
+
 def check_reset(db: Session, token: str) -> tuple[str, int]:
     """The username a link is for and the minutes left, so the page can show them."""
     r, u = _valid_reset(db, token)
@@ -209,6 +214,7 @@ def check_reset(db: Session, token: str) -> tuple[str, int]:
 
 def reset_with_link(db: Session, token: str, new_password: str) -> None:
     r, u = _valid_reset(db, token)
+    password_rules.require(new_password, u.username, u.full_name)
     set_password(u, new_password, keep_to_send=False)
     r.used_at = now_utc()
     for other in db.scalars(

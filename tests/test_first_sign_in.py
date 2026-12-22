@@ -98,3 +98,21 @@ def test_role_must_be_assigned_before_login_details(client: TestClient, db: Sess
     assert r.status_code == 200 and r.json()["roleChecked"] is True
     r = client.post(f"{USERS}/send-login-details", json={"userIds": [u.id]}, headers=as_admin)
     assert r.json()[0]["status"] == "sent" and len(outbox) == 1
+
+
+def test_password_rules_live_and_on_save(client: TestClient, db: Session, as_hr) -> None:
+    r = client.post(f"{AUTH}/password-check", json={"password": ""}).json()
+    assert r["ok"] is False and len(r["rules"]) >= 8 and not any(x["met"] for x in r["rules"])
+    bad = {
+        x["key"]: x["met"] for x in client.post(f"{AUTH}/password-check", json={"password": "abc12345"}).json()["rules"]
+    }
+    assert bad["length"] and not bad["upper"] and not bad["symbol"] and not bad["series"]
+    assert client.post(f"{AUTH}/password-check", json={"password": "Tiger#Moon72"}).json()["ok"] is True
+    for weak in ("Password#72", "Tiger#Moon123", "Tiiiger#72x", "tiger#moon72"):
+        assert client.post(f"{AUTH}/password-check", json={"password": weak}).json()["ok"] is False, weak
+    # signed in: the person's own username is not allowed
+    mine = client.post(f"{AUTH}/password-check", json={"password": "Hr1#Tiger72x"}, headers=as_hr).json()
+    assert {x["key"]: x["met"] for x in mine["rules"]}["personal"] is False
+    r = client.post(f"{AUTH}/change-password", json={"currentPassword": "demo123", "newPassword": "abcdefgh1"},
+                    headers=as_hr)  # fmt: skip
+    assert r.status_code == 422 and "capital letter" in r.json()["error"]["message"]
