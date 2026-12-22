@@ -15,7 +15,7 @@ from app.models import Employee, EmployeeIncrement, IncrementFile
 from app.rules import file_rules as F
 from app.services import archive, audit, employees
 from app.services.files import storage_folder
-from app.services.storage import get_storage
+from app.services.storage import get_storage, thumb_url
 
 
 def _file_out(f: IncrementFile, emp_no: str, when: str) -> S.IncrementFileOut:
@@ -25,7 +25,7 @@ def _file_out(f: IncrementFile, emp_no: str, when: str) -> S.IncrementFileOut:
     return S.IncrementFileOut(
         id=f.id, position=f.position, original_name=f.original_name, content_type=f.content_type,
         size_bytes=f.size_bytes, url=st.open_url(f.storage_key, f.content_type, name, False),
-        preview_url=st.open_url(f.preview_key, "image/jpeg", "preview.jpg", False) if f.preview_key else None,
+        preview_url=thumb_url(st, f.preview_key, f.storage_key, f.content_type),
     )  # fmt: skip
 
 
@@ -69,7 +69,7 @@ def start(db: Session, p: Principal, e: Employee, body: S.IncrementIn) -> S.Incr
         key = archive.new_key(folder, name, x.content_type)
         inc.files.append(
             IncrementFile(
-                position=i, storage_key=key, preview_key=f"{key}-p" if x.preview_size else None,
+                position=i, storage_key=key, preview_key=F.preview_key(key, x.preview_size),
                 original_name=x.file_name, content_type=x.content_type, size_bytes=x.size,
             )
         )  # fmt: skip

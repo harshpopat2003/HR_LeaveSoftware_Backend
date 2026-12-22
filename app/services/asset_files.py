@@ -23,7 +23,7 @@ from app.errors import AppError, forbidden, invalid, not_found
 from app.models import Asset, AssetCategory, AssetFile
 from app.rules import file_rules as F
 from app.services import archive, audit, employees
-from app.services.storage import get_storage
+from app.services.storage import get_storage, thumb_url
 
 
 def folder(a: Asset) -> str:
@@ -82,7 +82,7 @@ def file_out(f: AssetFile, users: dict[int, str]) -> S.AssetFileOut:
         content_type=f.content_type,
         size_bytes=f.size_bytes,
         url=st.open_url(f.storage_key, f.content_type, name, False),
-        preview_url=st.open_url(f.preview_key, "image/jpeg", "preview.jpg", False) if f.preview_key else None,
+        preview_url=thumb_url(st, f.preview_key, f.storage_key, f.content_type),
         is_current=f.is_current,
         uploaded_by=users.get(f.uploaded_by) if f.uploaded_by else None,
         uploaded_at=f.created_at,
@@ -144,7 +144,7 @@ def start(db: Session, p: Principal, a: Asset, body: S.AssetFileStartIn) -> tupl
     key = archive.new_key(folder(a), what, body.content_type)
     f = AssetFile(
         asset_id=a.id, kind=body.kind, slot=slot["key"], slot_label=slot["label"], storage_key=key,
-        preview_key=f"{key}-p" if body.preview_size else None, original_name=body.file_name,
+        preview_key=F.preview_key(key, body.preview_size), original_name=body.file_name,
         content_type=body.content_type, size_bytes=body.size, uploaded_by=p.id,
         doc_number=number, start_date=start_on, expiry_date=expiry,
         note=body.note.strip() if body.kind == "document" else "",

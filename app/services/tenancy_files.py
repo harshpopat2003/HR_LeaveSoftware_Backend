@@ -13,7 +13,7 @@ from app.errors import AppError, forbidden, invalid, not_found
 from app.models import Accommodation, TenancyFile
 from app.rules import file_rules as F
 from app.services import archive, audit, employees
-from app.services.storage import get_storage
+from app.services.storage import get_storage, thumb_url
 
 
 def _out(f: TenancyFile, users: dict[int, str]) -> S.TenancyFileOut:
@@ -23,7 +23,7 @@ def _out(f: TenancyFile, users: dict[int, str]) -> S.TenancyFileOut:
         id=f.id, is_current=f.is_current, contract_no=f.contract_no, tenancy_start=f.tenancy_start,
         tenancy_end=f.tenancy_end, original_name=f.original_name, content_type=f.content_type, size_bytes=f.size_bytes,
         url=st.open_url(f.storage_key, f.content_type, f"Tenancy contract {f.tenancy_end:%Y-%m-%d}.{ext}", False),
-        preview_url=st.open_url(f.preview_key, "image/jpeg", "preview.jpg", False) if f.preview_key else None,
+        preview_url=thumb_url(st, f.preview_key, f.storage_key, f.content_type),
         uploaded_by=users.get(f.uploaded_by) if f.uploaded_by else None, uploaded_at=f.created_at,
     )  # fmt: skip
 
@@ -84,7 +84,7 @@ def start(db: Session, p: Principal, a: Accommodation, body: S.TenancyStartIn) -
     key = archive.new_key(f"accommodation/{a.id}", name, body.content_type)
     f = TenancyFile(
         accommodation_id=a.id, contract_no=body.contract_no.strip() or a.contract_no, tenancy_start=body.tenancy_start,
-        tenancy_end=body.tenancy_end, storage_key=key, preview_key=f"{key}-p" if body.preview_size else None,
+        tenancy_end=body.tenancy_end, storage_key=key, preview_key=F.preview_key(key, body.preview_size),
         original_name=body.file_name, content_type=body.content_type, size_bytes=body.size, uploaded_by=p.id,
     )  # fmt: skip
     db.add(f)

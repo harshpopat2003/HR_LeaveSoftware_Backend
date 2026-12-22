@@ -161,3 +161,13 @@ def get_storage() -> Storage:
     if s.storage_backend == "r2":
         return BucketStorage()
     return LocalStorage(s.storage_local_dir)
+
+
+def thumb_url(st: "Storage", preview_key: str | None, storage_key: str, content_type: str) -> str | None:
+    """The small picture shown in lists: the old separate preview if a file has one, else the photo itself
+    (S, 2026-12-22: one copy per file). PDFs have none."""
+    if preview_key:
+        return st.open_url(preview_key, "image/jpeg", "preview.jpg", False)
+    if content_type.startswith("image/"):
+        return st.open_url(storage_key, content_type, "photo", False)
+    return None

@@ -7,6 +7,8 @@ from datetime import date
 
 MAX_BYTES = 10 * 1024 * 1024  # one document or photo (S, 2026-12-16: 10 MB at most)
 PREVIEW_MAX_BYTES = 1024 * 1024  # the small preview the browser makes for a photo
+# S, 2026-12-22: keep ONE copy of each file in the bucket, no separate preview; a photo is its own thumbnail
+KEEP_PREVIEWS = False
 LINK_SECONDS = 300  # upload and open links work for 5 minutes
 REMOVE_HOURS = 24  # HR may remove a wrong upload within a day; the System Administrator at any time
 EXPIRY_WARN_DAYS = 60  # a document expiring within this many days shows as "expiring"
@@ -209,3 +211,8 @@ ASSET_CONDITIONS: dict[str, bool] = {
 UNATTACHED_HOURS = 24  # a hand-over photo not used by a hand-over within this time is thrown away
 INCREMENT_MAX_FILES = 3  # documents per salary increment (S, 2026-12-14)
 LICENSE_MAX_EXTRAS = 3  # more documents kept with a license copy, besides the main copy (S, 2026-12-14)
+
+
+def preview_key(key: str, preview_size: int | None) -> str | None:
+    """Where a separate preview would go, or None: no separate previews are kept now (KEEP_PREVIEWS)."""
+    return f"{key}-p" if preview_size and KEEP_PREVIEWS else None

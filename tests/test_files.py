@@ -180,7 +180,7 @@ def test_bad_uploads_are_refused(
     )
 
 
-def test_photo_with_preview_and_several_certificates(
+def test_photo_is_its_own_preview_and_several_certificates(
     client: TestClient, as_hr: dict[str, str], emp, db: Session
 ) -> None:  # type: ignore[no-untyped-def]
     e = emp("SPE156")
@@ -195,8 +195,9 @@ def test_photo_with_preview_and_several_certificates(
         },
         headers=as_hr,
     ).json()
+    # S, 2026-12-22: one copy per file, no separate preview in the bucket; the photo itself is the thumbnail
+    assert r["previewUpload"] is None and r["file"].get("previewUrl") is None
     client.put(r["upload"]["url"], content=JPG, headers=r["upload"]["headers"])
-    client.put(r["previewUpload"]["url"], content=JPG, headers=r["previewUpload"]["headers"])
     done = client.post(f"/api/v1/files/{r['file']['id']}/finish", headers=as_hr).json()
     assert done["hasPreview"] and done["displayName"] == "SPE156_PHOTO_2026-11-27.jpg"
     prev = client.get(f"/api/v1/files/{done['id']}/link", params={"preview": True}, headers=as_hr).json()

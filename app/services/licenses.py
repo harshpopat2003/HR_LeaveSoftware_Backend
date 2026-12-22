@@ -19,7 +19,7 @@ from app.models import License, LicenseDocument, LicenseExtraFile, LicenseFile
 from app.rules import file_rules as F
 from app.rules import leave_rules as R
 from app.services import archive, audit, employees
-from app.services.storage import Storage, get_storage
+from app.services.storage import Storage, get_storage, thumb_url
 
 
 # ---------------------------------------------------------------- reading
@@ -29,7 +29,7 @@ def _extra_out(x: LicenseExtraFile, label: str, n: int, users: dict[int, str]) -
     return S.LicenseExtraOut(
         id=x.id, original_name=x.original_name, content_type=x.content_type, size_bytes=x.size_bytes,
         url=st.open_url(x.storage_key, x.content_type, f"{label}_EXTRA-{n}.{ext}", False),
-        preview_url=st.open_url(x.preview_key, "image/jpeg", "preview.jpg", False) if x.preview_key else None,
+        preview_url=thumb_url(st, x.preview_key, x.storage_key, x.content_type),
         uploaded_by=users.get(x.uploaded_by) if x.uploaded_by else None, uploaded_at=x.created_at,
     )  # fmt: skip
 
@@ -45,7 +45,7 @@ def _file_out(
         id=f.id, is_current=f.is_current, expiry_date=f.expiry_date, note=f.note, original_name=f.original_name,
         content_type=f.content_type, size_bytes=f.size_bytes,
         url=st.open_url(f.storage_key, f.content_type, f"{label}{when}.{ext}", False),
-        preview_url=st.open_url(f.preview_key, "image/jpeg", "preview.jpg", False) if f.preview_key else None,
+        preview_url=thumb_url(st, f.preview_key, f.storage_key, f.content_type),
         uploaded_by=users.get(f.uploaded_by) if f.uploaded_by else None, uploaded_at=f.created_at,
         extras=[_extra_out(x, f"{label}{when}", i, users) for i, x in enumerate(mine, start=1)],
         extras_left=max(0, F.LICENSE_MAX_EXTRAS - len(mine)) if f.is_current else 0,
@@ -309,7 +309,7 @@ def start_file(db: Session, p: Principal, d: LicenseDocument, body: S.LicenseFil
     exp = f"_EXP-{expiry.isoformat()}" if expiry else ""
     key = archive.new_key(f"licenses/{d.license.ref}", f"{d.license.name}_{d.name}{exp}", body.content_type)
     f = LicenseFile(
-        document_id=d.id, expiry_date=expiry, storage_key=key, preview_key=f"{key}-p" if body.preview_size else None,
+        document_id=d.id, expiry_date=expiry, storage_key=key, preview_key=F.preview_key(key, body.preview_size),
         original_name=body.file_name, content_type=body.content_type, size_bytes=body.size, uploaded_by=p.id,
         note=body.note.strip(),
     )  # fmt: skip
@@ -414,7 +414,7 @@ def start_extra(
     base = (body.file_name or "file").rsplit(".", 1)[0]
     key = archive.new_key(f"licenses/{d.license.ref}", f"{_copy_name(db, f)}_EXTRA_{base}", body.content_type)
     x = LicenseExtraFile(
-        file_id=f.id, storage_key=key, preview_key=f"{key}-p" if body.preview_size else None,
+        file_id=f.id, storage_key=key, preview_key=F.preview_key(key, body.preview_size),
         original_name=body.file_name, content_type=body.content_type, size_bytes=body.size, uploaded_by=p.id,
     )  # fmt: skip
     db.add(x)

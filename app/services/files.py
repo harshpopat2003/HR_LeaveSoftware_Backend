@@ -25,7 +25,7 @@ from app.rules import file_rules as F
 from app.services import archive, audit
 from app.services import documents as docs
 from app.services import employees as emp_svc
-from app.services.storage import get_storage
+from app.services.storage import get_storage, thumb_url
 
 log = logging.getLogger(__name__)
 NAMING_KEY = "file_naming"
@@ -203,9 +203,9 @@ def file_out(
         renewed_on=f.renewed_on,
         replaced_on=replaced[0] if replaced else None,
         replaced_how=replaced[1] if replaced else None,
-        has_preview=f.preview_key is not None,
-        preview_url=get_storage().open_url(f.preview_key, "image/jpeg", "preview.jpg", False)
-        if f.preview_key and f.status == "ready"
+        has_preview=f.preview_key is not None or f.content_type.startswith("image/"),
+        preview_url=thumb_url(get_storage(), f.preview_key, f.storage_key, f.content_type)
+        if f.status == "ready"
         else None,
         status=f.status,
         uploaded_on=f.uploaded_on,
@@ -330,7 +330,7 @@ def start(db: Session, p: Principal, o: Owner, body: S.FileStartIn) -> tuple[Sto
         reason=reason,
         renewed_on=renewed_on,
         storage_key=key,
-        preview_key=f"{key}-p" if body.preview_size else None,
+        preview_key=F.preview_key(key, body.preview_size),
         original_name=body.file_name,
         content_type=body.content_type,
         size_bytes=body.size,
@@ -522,9 +522,10 @@ def link(db: Session, p: Principal, f: StoredFile, o: Owner, download: bool, pre
     name = display_names(siblings, o, patterns(db)).get(f.id) or f"file-{f.id}"
     st = get_storage()
     if preview:
-        if not f.preview_key:
+        url = thumb_url(st, f.preview_key, f.storage_key, f.content_type)
+        if url is None:
             raise not_found("Preview")
-        return S.FileLinkOut(url=st.open_url(f.preview_key, "image/jpeg", name, False), file_name=name)
+        return S.FileLinkOut(url=url, file_name=name)
     audit.record(
         db,
         p.id,
