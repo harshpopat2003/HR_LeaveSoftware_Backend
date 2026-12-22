@@ -39,6 +39,8 @@ class _Chapter:
 
 
 def _perm(key: str) -> Show:
+    if key == "self.view":  # the "My" pages need a login linked to an employee (owners sign in by email: none)
+        return lambda p: p.can(key) and p.user.employee_id is not None
     return lambda p: p.can(key)
 
 

@@ -65,8 +65,11 @@ EMPLOYEE_ROLE = "employee"
 
 
 def _own_login(role: Role) -> bool:
-    """Roles for an employee's own login (Employee, Head of department): they see their own details."""
-    return role.key == EMPLOYEE_ROLE or any(x.key == "self.view" for x in role.permissions)
+    """Roles only for an employee's own login (Employee, Head of department, IT asset handler): they see their own
+    details and no dashboard, so they must be made from an employee code. S, 2026-12-22: a staff role that also has
+    "See own details" (Manager, Finance, HR) stays open to email logins such as the owners."""
+    keys = {x.key for x in role.permissions}
+    return role.key == EMPLOYEE_ROLE or ("self.view" in keys and "dashboard.view" not in keys)
 
 
 def _link_employee(db: Session, u: User, role: Role, employee_id: int | None) -> None:
