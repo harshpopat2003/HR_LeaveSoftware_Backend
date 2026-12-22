@@ -120,6 +120,7 @@ class MeOut(Camel):
     leave_approval: str | None = None  # manager | hr | finance, or none
     approves_leave: bool = False  # gives a leave approval (or is the System Administrator)
     approves_assets: bool = False  # approves asset hand-overs (assets.approve, or set on an asset category)
+    asset_types: list[int] | None = None  # S, 2026-12-22: the asset categories this login works with; None = all
     # the line under the name in the sidebar: "SPE122 · SALES EXECUTIVE" for an employee's login, else the role
     subtitle: str = ""
     avatar_url: str | None = None  # profile picture (optional), a link that lasts 12 hours
@@ -1026,6 +1027,7 @@ class RoleOut(Camel):
     is_system: bool
     permissions: list[str]
     user_count: int
+    asset_category_ids: list[int] = []  # S, 2026-12-22: the asset types this role works with; empty = every type
 
 
 class RoleIn(CamelIn):
@@ -1033,12 +1035,14 @@ class RoleIn(CamelIn):
     name: str = Field(min_length=1, max_length=100)
     description: str = Field("", max_length=1000)
     permissions: list[str] = []
+    asset_category_ids: list[int] = []
 
 
 class RolePatch(CamelIn):
     name: str | None = Field(None, min_length=1, max_length=100)
     description: str | None = Field(None, max_length=1000)
     permissions: list[str] | None = None
+    asset_category_ids: list[int] | None = None
 
 
 class UserOut(Camel):

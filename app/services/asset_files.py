@@ -53,9 +53,13 @@ def may_upload(p: Principal, a: Asset, kind: str) -> bool:
     Photos: HR (assets.manage), or an employee for an asset they have (their hand-back)."""
     if p.is_admin:
         return True
+    if p.user.employee_id is not None and a.employee_id == p.user.employee_id and kind != "document":
+        return True  # their own hand-back
+    if not p.sees_asset_type(a.category_id):  # S, 2026-12-22: a role limited to some asset types
+        return False
     if kind == "document":
         return p.can("assets.documents")
-    return p.can("assets.manage") or (p.user.employee_id is not None and a.employee_id == p.user.employee_id)
+    return p.can("assets.manage")
 
 
 def _field(c: AssetCategory, key: str | None) -> dict[str, Any] | None:

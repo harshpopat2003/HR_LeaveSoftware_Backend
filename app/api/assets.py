@@ -127,18 +127,25 @@ def _clean_details(cat: AssetCategory, details: dict[str, Any]) -> dict[str, Any
     return out
 
 
-def _category(db: Session, cat_id: int) -> AssetCategory:
+def _category(db: Session, cat_id: int, p: Principal | None = None) -> AssetCategory:
+    """With p: also refuses a category outside the asset types the person's role works with (S, 2026-12-22)."""
     c = db.get(AssetCategory, cat_id)
-    if c is None:
+    if c is None or (p is not None and not p.sees_asset_type(c.id)):
         raise not_found("Asset category")
     return c
 
 
-def _asset(db: Session, asset_id: int) -> Asset:
+def _asset(db: Session, asset_id: int, p: Principal | None = None) -> Asset:
     a = db.get(Asset, asset_id)
-    if a is None:
+    if a is None or (p is not None and not p.sees_asset_type(a.category_id)):
         raise not_found("Asset")
     return a
+
+
+def _every_type(p: Principal) -> None:
+    """Changing asset categories is for people who handle every asset type (S, 2026-12-22)."""
+    if p.asset_types is not None:
+        raise forbidden("Only people who handle every asset type can change asset categories.")
 
 
 def _check_code(db: Session, code: str, exclude: int | None = None) -> None:
@@ -299,6 +306,23 @@ def hand_over_options(_: Principal = Depends(require("assets.view"))) -> S.HandB
     return asset_files.hand_over_options()
 
 
+@router.get("/asset-people", response_model=list[S.PersonRef])
+def asset_people(p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)) -> list[S.PersonRef]:
+    """S, 2026-12-22: who an asset can be given or transferred to, by name and number only, for someone who gives out
+    assets but may not see employee details (permission assets.people). Active employees in the person's companies,
+    then the people on the visit visa list (not those being cancelled)."""
+    if not (p.can("assets.people") or p.can("employees.view")):
+        raise forbidden()
+    q = select(Employee).where(Employee.status == "active")
+    if p.company_ids is not None:
+        q = q.where(Employee.company_id.in_(p.company_ids))
+    out = [x for x in (_person(e) for e in db.scalars(q.order_by(Employee.emp_no))) if x]
+    visas = db.scalars(
+        select(VisitVisa).where(VisitVisa.stage == "open", VisitVisa.cancel_waiting.is_(None)).order_by(VisitVisa.code)
+    )
+    return out + [S.PersonRef(id=v.id, ref=v.ref, emp_no=v.code, name=v.full_name, kind="visit_visa") for v in visas]
+
+
 @router.get("/asset-categories/approver-options", response_model=list[S.ApproverOption])
 def approver_options(
     _: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
@@ -320,6 +344,8 @@ def list_categories(
     }
     out = []
     for c in db.scalars(select(AssetCategory).order_by(AssetCategory.sort_order, AssetCategory.id)):
+        if not p.sees_asset_type(c.id):
+            continue
         o = _category_out(db, c)
         o.free = counts.get((c.id, "free"), 0)
         o.assigned = counts.get((c.id, "assigned"), 0)
@@ -332,6 +358,7 @@ def list_categories(
 def create_category(
     body: S.AssetCategoryIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.AssetCategoryOut:
+    _every_type(p)
     code = body.code.upper()
     if db.scalar(select(AssetCategory.id).where(func.lower(AssetCategory.name) == body.name.lower())):
         raise conflict(f"There is already a category called {body.name}.", {"field": "name"})
@@ -364,6 +391,7 @@ def update_category(
     p: Principal = Depends(require("assets.manage")),
     db: Session = Depends(get_db),
 ) -> S.AssetCategoryOut:
+    _every_type(p)
     c = _category(db, cat_id)
     before = audit.snap(c)
     if body.name is not None and body.name != c.name:
@@ -409,7 +437,7 @@ def change_stock(
     cat_id: int, body: S.StockChangeIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.AssetCategoryOut:
     """Adds to (or, with a negative number, takes from) the store count of a stock category."""
-    c = _category(db, cat_id)
+    c = _category(db, cat_id, p)
     if c.kind != "stock":
         raise invalid("Only stock categories keep a count.")
     if body.change == 0:
@@ -430,7 +458,7 @@ def give_from_stock(
     cat_id: int, body: S.AssetGiveIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.AssetOut:
     """Gives one from a stock category (keyboard and mouse) to an employee."""
-    c = _category(db, cat_id)
+    c = _category(db, cat_id, p)
     if c.kind != "stock":
         raise invalid("Only stock categories are given out from the store count.")
     if c.stock_count < 1:
@@ -464,6 +492,8 @@ def list_assets(
 ) -> list[S.AssetOut]:
     """status=current: free and assigned (not returned stock items or retired assets)."""
     q = select(Asset)
+    if p.asset_types is not None:
+        q = q.where(Asset.category_id.in_(p.asset_types))
     if category_id is not None:
         q = q.where(Asset.category_id == category_id)
     if employee_id is not None:
@@ -481,20 +511,20 @@ def list_assets(
 def next_code(
     category_id: int, p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)
 ) -> dict[str, str]:
-    return {"code": _next_code(db, _category(db, category_id))}
+    return {"code": _next_code(db, _category(db, category_id, p))}
 
 
 @router.get("/assets/{key}", response_model=S.AssetOut)
 def get_asset(key: str, p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)) -> S.AssetOut:
     """key is the asset's ref from the page address (or its id)."""
-    return _asset_out(db, [_asset(db, refs.resolve(db, Asset, key, "Asset"))], p)[0]
+    return _asset_out(db, [_asset(db, refs.resolve(db, Asset, key, "Asset"), p)], p)[0]
 
 
 @router.post("/assets", response_model=S.AssetOut, status_code=201)
 def create_asset(
     body: S.AssetIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.AssetOut:
-    c = _category(db, body.category_id)
+    c = _category(db, body.category_id, p)
     if c.kind == "stock":
         raise invalid(f"{c.name} is counted as stock: add stock or give one to an employee instead.")
     _check_code(db, body.code)
@@ -526,7 +556,7 @@ def create_asset(
 def update_asset(
     asset_id: int, body: S.AssetPatch, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.AssetOut:
-    a = _asset(db, asset_id)
+    a = _asset(db, asset_id, p)
     c = _category(db, a.category_id)
     before = audit.snap(a)
     if body.code is not None and body.code != a.code:
@@ -561,7 +591,7 @@ def give_asset(
     asset_id: int, body: S.AssetGiveIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.AssetOut:
     """Gives a free asset to an employee or a visit visa person (no approval needed: nobody had it)."""
-    a = _asset(db, asset_id)
+    a = _asset(db, asset_id, p)
     if a.status != "free":
         raise conflict("Only a free asset can be given out. Ask for a transfer instead.")
     if (body.employee_id is None) == (body.visit_visa_id is None):
@@ -616,7 +646,7 @@ def request_move(
     db: Session = Depends(get_db),
 ) -> S.AssetMoveOut:
     """Asks for a return (hand back) or a transfer to another employee. A manager approves it."""
-    a = _asset(db, asset_id)
+    a = _asset(db, asset_id, p)
     if a.status != "assigned" or (a.employee_id is None and a.visit_visa_id is None):
         raise conflict("Only an asset that someone has can be handed back or transferred.")
     if _pending(db, a.id):
@@ -649,7 +679,7 @@ def retire_asset(
     asset_id: int, body: S.AssetNoteIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.AssetOut:
     """Takes a free asset out of use (sold, broken, lost). Its history is kept."""
-    a = _asset(db, asset_id)
+    a = _asset(db, asset_id, p)
     if a.status != "free":
         raise conflict("Only a free asset can be retired. Have it handed back first.")
     a.status, a.updated_by = "retired", p.id
@@ -663,7 +693,7 @@ def retire_asset(
 def asset_history(
     asset_id: int, p: Principal = Depends(require("assets.history")), db: Session = Depends(get_db)
 ) -> list[S.AssetMoveOut]:
-    _asset(db, asset_id)
+    _asset(db, asset_id, p)
     moves = list(
         db.scalars(select(AssetMovement).where(AssetMovement.asset_id == asset_id).order_by(AssetMovement.id.desc()))
     )
@@ -682,10 +712,11 @@ def list_requests(
     status=decided: requests that were approved, rejected or withdrawn, the latest decision first (S, 2026-12-15:
     recent asset decisions on the Approvals page)."""
     mine = None
-    if not (p.can("assets.view") or p.is_admin):
+    if not (p.can("assets.view") or p.is_admin) or p.asset_types is not None:
+        # only the categories this person approves, plus (S, 2026-12-22) the asset types their role works with
         mine = list(
             db.scalars(select(AssetCategoryApprover.category_id).where(AssetCategoryApprover.role_id == p.user.role_id))
-        )
+        ) + sorted(p.asset_types or [])
         if not mine:
             raise forbidden()
     moves = list(
@@ -770,6 +801,7 @@ def cancel_request(
 ) -> S.AssetMoveOut:
     """Withdraws a request that is still waiting (by the person who asked, or anyone with assets.manage)."""
     m, a = _decide(db, p, move_id)
+    _asset(db, a.id, p)
     m.status, m.decided_by, m.decided_at, m.decision_note = "rejected", p.id, clock.now_utc(), WITHDRAWN
     audit.record(db, p.id, "update", "asset_movement", m.id, None, label=f"Asset {_label(a)}: request withdrawn")
     db.commit()
@@ -820,4 +852,4 @@ def update_asset_document(
 def asset_documents(
     asset_id: int, p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)
 ) -> list[S.AssetDocSlotOut]:
-    return asset_files.documents(db, p, _asset(db, asset_id))
+    return asset_files.documents(db, p, _asset(db, asset_id, p))

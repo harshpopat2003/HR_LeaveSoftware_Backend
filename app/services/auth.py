@@ -41,6 +41,7 @@ def me(db: Session, user: User) -> S.MeOut:
         leave_approval=user.leave_approval,
         approves_leave=p.approves_leave,
         approves_assets=p.is_admin or p.can("assets.approve") or _asset_approver(user),
+        asset_types=sorted(p.asset_types) if p.asset_types is not None else None,
         subtitle=_subtitle(user),
         avatar_url=avatars.url(user),
         first_sign_in=user.must_change_password,

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app import schemas as S
 from app.db import get_db
 from app.deps import Principal, require
+from app.errors import not_found
 from app.services import sheets
 
 router = APIRouter(prefix="/sheets", tags=["sheets"])
@@ -39,10 +40,17 @@ def apply_employees(
     return sheets.employees_check(db, p, body, apply=True)
 
 
+def _asset_type(p: Principal, cat_id: int) -> None:
+    """S, 2026-12-22: a role limited to some asset types fills in only those sheets."""
+    if not p.sees_asset_type(cat_id):
+        raise not_found("Asset category")
+
+
 @router.get("/assets/{cat_id}", response_model=S.SheetOut)
 def asset_sheet(
-    cat_id: int, _: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
+    cat_id: int, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.SheetOut:
+    _asset_type(p, cat_id)
     return sheets.asset_sheet(db, cat_id)
 
 
@@ -50,6 +58,7 @@ def asset_sheet(
 def check_assets(
     cat_id: int, body: S.SheetIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.SheetCheckOut:
+    _asset_type(p, cat_id)
     return sheets.assets_check(db, p, cat_id, body, apply=False)
 
 
@@ -57,4 +66,5 @@ def check_assets(
 def apply_assets(
     cat_id: int, body: S.SheetIn, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.SheetCheckOut:
+    _asset_type(p, cat_id)
     return sheets.assets_check(db, p, cat_id, body, apply=True)

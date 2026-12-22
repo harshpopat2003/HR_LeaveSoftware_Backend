@@ -93,6 +93,7 @@ PERMISSIONS = [
     ("assets.approve", "Approve asset returns and transfers", "Assets"),
     ("assets.history", "See the full history of an asset", "Assets"),
     ("assets.documents", "Renew asset documents (Mulkiya, insurance) with the new date and scan", "Assets"),
+    ("assets.people", "Find people by name or number to give them an asset (sees nothing else about them)", "Assets"),
     ("files.view", "Open employee and visit visa document folders", "Documents"),
     ("files.upload", "Upload, replace and remove documents", "Documents"),
     ("files.private", "Open private documents", "Documents"),
@@ -191,6 +192,20 @@ ROLES.append(
     )
 )
 
+# S, 2026-12-22: an employee who handles the IT assets (Deepak, SPE013): sees and gives out only the IT asset types,
+# finds people by name and number without seeing their details, and approves those types' hand-backs
+IT_ROLE = "it_asset_handler"
+IT_ASSET_TYPES = ("LAP", "MOB", "TAB", "KBM")  # Laptop, Mobile, Tablet, Keyboard and mouse
+ROLES.append(
+    (
+        IT_ROLE,
+        "IT asset handler",
+        "An employee's own login that also gives out the IT assets (laptops, mobiles, tablets, keyboard and mouse) "
+        "and approves their hand-backs. Finds people by name and number only.",
+        ["self.view", "assets.view", "assets.manage", "assets.people"],
+    )
+)
+
 ROLES.append(
     (
         "head_of_department",
@@ -231,6 +246,23 @@ def _get_or_add(db: Session, model: Any, lookup: dict[str, Any], **values: Any) 
     return row
 
 
+def _seed_it_role(db: Session) -> None:
+    """The IT asset handler works with the IT asset types and approves their hand-backs (S, 2026-12-22). Only fills
+    in what is not set yet, so changes made on the Roles and Asset categories pages stay. A category that had no
+    approver roles also gets the Manager, so managers keep approving it as before."""
+    role = db.scalar(select(Role).where(Role.key == IT_ROLE))
+    manager = db.scalar(select(Role).where(Role.key == "manager"))
+    cats = list(db.scalars(select(AssetCategory).where(AssetCategory.code.in_(IT_ASSET_TYPES))))
+    if role is None or not cats:
+        return
+    if not role.asset_categories:
+        role.asset_categories = cats
+    for c in cats:
+        if role not in c.approver_roles:
+            c.approver_roles = [*c.approver_roles, *([manager] if manager and not c.approver_roles else []), role]
+    db.flush()
+
+
 def seed_base(db: Session, admin_password: str | None) -> str | None:
     """Returns the generated admin password when one was made up."""
     perms = {
@@ -238,11 +270,16 @@ def seed_base(db: Session, admin_password: str | None) -> str | None:
         for key, label, group in PERMISSIONS
     }
     for key, name, desc, keys in ROLES:
+        same_name = db.scalar(select(Role).where(Role.name == name, Role.key != key))
+        if same_name is not None and db.scalar(select(Role.id).where(Role.key == key)) is None:
+            same_name.key, same_name.is_system = key, True  # a role made by hand with this name before (S's IT role)
+            db.flush()
         role = _get_or_add(db, Role, {"key": key}, name=name, description=desc, is_system=True)
         have = set(db.scalars(select(RolePermission.permission_id).where(RolePermission.role_id == role.id)))
         for k in keys:
             if perms[k].id not in have:
                 db.add(RolePermission(role_id=role.id, permission_id=perms[k].id))
+    _seed_it_role(db)
     for code, name in LEAVE_TYPES:
         _get_or_add(db, LeaveType, {"code": code}, name=name)
     if db.scalar(select(RuleSet.id).where(RuleSet.company_id.is_(None))) is None:

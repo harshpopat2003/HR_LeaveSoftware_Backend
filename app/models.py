@@ -406,6 +406,10 @@ class Role(Timestamps, Base):
     permissions: Mapped[list["Permission"]] = relationship(
         secondary="role_permissions", lazy="selectin", order_by="Permission.id"
     )
+    # S, 2026-12-22: the asset types this role works with; empty = every type
+    asset_categories: Mapped[list["AssetCategory"]] = relationship(
+        secondary="role_asset_categories", lazy="selectin", order_by="AssetCategory.id"
+    )
 
 
 class Permission(Base):
@@ -687,6 +691,16 @@ class AssetCategory(Tracked, Base):
     # several allowed; only the System Administrator sets them). None = anyone whose role has assets.approve.
     approver_roles: Mapped[list["Role"]] = relationship(
         secondary="asset_category_approvers", lazy="selectin", order_by="Role.name"
+    )
+
+
+class RoleAssetCategory(Base):
+    """S, 2026-12-22: a role limited to some asset types (the IT person: laptops, mobiles...). None = all."""
+
+    __tablename__ = "role_asset_categories"
+    role_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True)
+    category_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("asset_categories.id", ondelete="CASCADE"), primary_key=True
     )
 
 

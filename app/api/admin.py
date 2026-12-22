@@ -9,7 +9,18 @@ from app import schemas as S
 from app.db import get_db
 from app.deps import Principal, current_principal, ensure_company, require
 from app.errors import conflict, forbidden, invalid, not_found
-from app.models import AuditLog, Company, Employee, Permission, Role, RolePermission, RuleSet, User, UserCompanyAccess
+from app.models import (
+    AssetCategory,
+    AuditLog,
+    Company,
+    Employee,
+    Permission,
+    Role,
+    RolePermission,
+    RuleSet,
+    User,
+    UserCompanyAccess,
+)
 from app.rules.leave_rules import RulesConfig
 from app.services import accounts, audit, present
 from app.services import rules as rules_svc
@@ -298,7 +309,19 @@ def _role_out(db: Session, r: Role) -> S.RoleOut:
         is_system=r.is_system,
         permissions=[x.key for x in r.permissions],
         user_count=count,
+        asset_category_ids=[c.id for c in r.asset_categories],
     )
+
+
+def _asset_types(db: Session, r: Role, ids: list[int]) -> None:
+    """S, 2026-12-22: limit a role to some asset types (empty = every type). Not for the System Administrator."""
+    ids = sorted(set(ids))
+    if ids and r.key == ADMIN_ROLE:
+        raise conflict("The System Administrator role always handles every asset type.")
+    rows = list(db.scalars(select(AssetCategory).where(AssetCategory.id.in_(ids)))) if ids else []
+    if len(rows) != len(ids):
+        raise invalid("Unknown asset type.", {"field": "assetCategoryIds"})
+    r.asset_categories = rows
 
 
 def _permissions(db: Session, keys: list[str]) -> list[Permission]:
@@ -342,6 +365,7 @@ def create_role(
         db.rollback()
         raise conflict("A role with this key or name already exists.") from exc
     _set_permissions(db, r, perms)
+    _asset_types(db, r, body.asset_category_ids)
     audit.record(db, p.id, "create", "role", r.id, after=audit.snap(r) | {"permissions": [x.key for x in perms]})
     db.commit()
     return _role_out(db, r)
@@ -368,6 +392,9 @@ def update_role(
         raise conflict("A role with this name already exists.") from exc
     if body.permissions is not None:
         _set_permissions(db, r, _permissions(db, body.permissions))
+    if body.asset_category_ids is not None:
+        _asset_types(db, r, body.asset_category_ids)
+        db.flush()
     audit.record(
         db,
         p.id,

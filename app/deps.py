@@ -31,6 +31,17 @@ class Principal:
     def id(self) -> int:
         return self.user.id
 
+    @property
+    def asset_types(self) -> frozenset[int] | None:
+        """The asset categories this login works with (S, 2026-12-22), or None for every one."""
+        if self.is_admin or not self.user.role.asset_categories:
+            return None
+        return frozenset(c.id for c in self.user.role.asset_categories)
+
+    def sees_asset_type(self, category_id: int | None) -> bool:
+        t = self.asset_types
+        return t is None or category_id in t
+
     def can(self, permission: str) -> bool:
         return permission in self.permissions
 
