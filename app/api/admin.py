@@ -20,6 +20,7 @@ from app.models import (
     RuleSet,
     User,
     UserCompanyAccess,
+    VisitVisa,
 )
 from app.rules.leave_rules import RulesConfig
 from app.services import accounts, audit, present
@@ -101,6 +102,19 @@ def _link_employee(db: Session, u: User, role: Role, employee_id: int | None) ->
 NO_LEAVE_APPROVAL = (EMPLOYEE_ROLE, "head_of_department")
 
 
+def _link_visit_visa(db: Session, u: User, visit_id: int) -> None:
+    """S, 2026-12-22: a visit visa person (for example an executive) can get a login before they are an employee; its
+    username is their SPV code. Once they are made an employee, the System Administrator removes this login and adds
+    one with the employee code."""
+    v = db.get(VisitVisa, visit_id)
+    if v is None or v.stage != "open":
+        raise invalid("Choose someone on the visit visa list.", {"field": "employeeId"})
+    other = db.scalar(select(User.username).where(User.visit_visa_id == visit_id, User.id != u.id))
+    if other:
+        raise conflict(f"{v.code} already has a login ({other}).")
+    u.visit_visa_id, u.employee_id, u.username = v.id, None, v.code
+
+
 def _check_approval(u: User, role: Role) -> None:
     if u.leave_approval and role.key in NO_LEAVE_APPROVAL:
         raise invalid(
@@ -136,6 +150,15 @@ def create_user(
             raise invalid("Type the email this person signs in with.", {"field": "email"})
         if body.employee_id is not None:
             raise invalid("An email login is not linked to an employee.", {"field": "employeeId"})
+    elif body.visit_visa_id is not None:
+        if body.employee_id is not None:
+            raise invalid("Choose the employee or the visit visa person, not both.", {"field": "employeeId"})
+        if _own_login(role):
+            raise invalid(
+                f"A {role.name} login needs an employee record. Give a visit visa person another role, or add the "
+                "login once they are an employee.",
+                {"field": "roleId"},
+            )
     elif body.employee_id is None:
         raise invalid("Choose the employee code this login is for.", {"field": "employeeId"})
     email = str(body.email).lower() if body.email else None
@@ -150,7 +173,10 @@ def create_user(
     )
     accounts.set_password(u, body.password, keep_to_send=True)  # emailed later; changed at the first sign-in
     u.companies = _companies(db, body.company_ids)
-    _link_employee(db, u, role, body.employee_id)
+    if body.visit_visa_id is not None and kind != "email":
+        _link_visit_visa(db, u, body.visit_visa_id)
+    else:
+        _link_employee(db, u, role, body.employee_id)
     _check_approval(u, role)
     db.add(u)
     _save_user(db)
@@ -190,13 +216,15 @@ def update_user(
     if changes.get("role_id"):
         u.role_id = _role(db, changes["role_id"]).id
         u.role_checked = True  # the System Administrator assigned the role (S, 2026-12-21)
+    if u.visit_visa_id is not None and changes.get("role_id") and _own_login(_role(db, changes["role_id"])):
+        raise invalid(f"A {_role(db, changes['role_id']).name} login needs an employee record.", {"field": "roleId"})
     if "employee_id" in changes and changes["employee_id"] != u.employee_id:
         raise invalid(
             "The employee of a login cannot change (the username is the employee code). Remove the login and add "
             "a new one.",
             {"field": "employeeId"},
         )
-    if changes.get("role_id"):
+    if changes.get("role_id") and u.visit_visa_id is None:
         _link_employee(db, u, _role(db, u.role_id), u.employee_id)
     if "leave_approval" in changes:
         u.leave_approval = changes["leave_approval"]

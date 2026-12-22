@@ -12,7 +12,7 @@ from app import schemas as S
 from app.clock import now_utc, today
 from app.deps import Principal, ensure_company
 from app.errors import conflict, forbidden, invalid, not_found
-from app.models import AirTicket, Employee, LeaveAdjustment, LeaveApproval, LeaveRequest, LeaveType
+from app.models import AirTicket, Employee, LeaveAdjustment, LeaveApproval, LeaveRequest, LeaveType, VisitVisa
 from app.rules import leave_rules as R
 from app.services import audit, facts, heads
 from app.services.present import FORM_FIELDS
@@ -81,6 +81,13 @@ def _check_form(db: Session, e: Employee, f: dict[str, Any]) -> None:
             raise invalid("The alternate staff must be someone else.", {"field": "alternateEmployeeId"})
         if db.get(Employee, alt) is None:
             raise invalid("The alternate staff was not found.", {"field": "alternateEmployeeId"})
+    alt_visa = f.get("alternate_visit_visa_id")  # S, 2026-12-22: a visit visa person can cover too
+    if alt_visa is not None:
+        if alt is not None:
+            raise invalid("Choose one alternate staff.", {"field": "alternateEmployeeId"})
+        v = db.get(VisitVisa, alt_visa)
+        if v is None or v.stage != "open":
+            raise invalid("The alternate staff must be on the visit visa list.", {"field": "alternateEmployeeId"})
     dep, arr = f.get("departure_date"), f.get("arrival_date")
     if dep and arr and arr < dep:
         raise invalid("The date of arrival is before the date of departure.", {"field": "arrivalDate"})
@@ -497,3 +504,24 @@ def adjustment_out(a: LeaveAdjustment) -> S.AdjustmentOut:
         reason=a.reason,
         created_at=a.created_at,
     )
+
+
+def cover_visas(db: Session, e: Employee) -> list[VisitVisa]:
+    """Visit visa people who can be the alternate staff on an employee's own (or team) leave form (S, 2026-12-22):
+    on the open visit visa list, of the employee's company or with no company typed yet, not being cancelled."""
+    rows = db.scalars(
+        select(VisitVisa).where(VisitVisa.stage == "open", VisitVisa.cancel_waiting.is_(None)).order_by(VisitVisa.code)
+    )
+    name = e.company.name.strip().lower()
+    return [v for v in rows if not v.company.strip() or v.company.strip().lower() == name]
+
+
+def check_cover(db: Session, e: Employee, employee_id: int | None, visit_visa_id: int | None) -> None:
+    """The alternate staff chosen on an employee's own or a head's form: a colleague of the same company, or a visit
+    visa person from cover_visas."""
+    if employee_id is not None:
+        alt = db.get(Employee, employee_id)
+        if alt is None or alt.company_id != e.company_id or alt.status != "active" or alt.id == e.id:
+            raise invalid("Choose the alternate staff from the list.", {"field": "alternateEmployeeId"})
+    if visit_visa_id is not None and visit_visa_id not in {v.id for v in cover_visas(db, e)}:
+        raise invalid("Choose the alternate staff from the list.", {"field": "alternateEmployeeId"})

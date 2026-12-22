@@ -173,7 +173,12 @@ def colleagues(p: Principal = Depends(require("self.view")), db: Session = Depen
         .where(Employee.company_id == e.company_id, Employee.status == "active", Employee.id != e.id)
         .order_by(Employee.emp_no)
     ).unique()
-    return [S.Colleague(id=x.id, emp_no=x.emp_no, name=x.full_name, designation=x.designation) for x in rows]
+    out = [S.Colleague(id=x.id, emp_no=x.emp_no, name=x.full_name, designation=x.designation) for x in rows]
+    # S, 2026-12-22: someone on a visit visa can cover too
+    return out + [
+        S.Colleague(id=v.id, emp_no=v.code, name=v.full_name, designation=v.designation, kind="visit_visa")
+        for v in leave_svc.cover_visas(db, e)
+    ]
 
 
 def _as_leave(e: Employee, body: S.SelfLeaveIn) -> S.LeaveIn:
@@ -206,10 +211,7 @@ def apply_for_leave(
         raise invalid("The last day is before the first day.", {"field": "endDate"})
     if not body.contact_home.strip():
         raise invalid("Give a contact number for while you are away.", {"field": "contactHome"})
-    if body.alternate_employee_id is not None:
-        alt = db.get(Employee, body.alternate_employee_id)
-        if alt is None or alt.company_id != e.company_id or alt.status != "active":
-            raise invalid("Choose the alternate staff from the list.", {"field": "alternateEmployeeId"})
+    leave_svc.check_cover(db, e, body.alternate_employee_id, body.alternate_visit_visa_id)
     lv, warnings = leave_svc.create(db, p, e, _as_leave(e, body))
     db.commit()
     db.refresh(lv)

@@ -126,6 +126,7 @@ FORM_FIELDS = (
     "supervisor_name",
     "supervisor_designation",
     "alternate_employee_id",
+    "alternate_visit_visa_id",
     "last_working_date",
     "rejoining_date",
     "liabilities_outstanding",
@@ -165,7 +166,11 @@ def leave_out(lv: LeaveRequest, my_steps: list[str] | None = None, my_parts: lis
         ticket_provided=lv.ticket_provided,
         ticket_note=lv.ticket_note,
         **{k: getattr(lv, k) for k in FORM_FIELDS},
-        alternate_employee=f"{lv.alternate.emp_no} {lv.alternate.full_name}" if lv.alternate else "",
+        alternate_employee=f"{lv.alternate.emp_no} {lv.alternate.full_name}"
+        if lv.alternate
+        else f"{lv.alternate_visa.code} {lv.alternate_visa.full_name}"
+        if lv.alternate_visa
+        else "",
         created_at=lv.created_at,
     )
 
@@ -328,6 +333,15 @@ def user_out(u: User) -> S.UserOut:
         created_at=u.created_at,
         employee=S.PersonRef(id=u.employee.id, ref=u.employee.ref, emp_no=u.employee.emp_no, name=u.employee.full_name)
         if u.employee
+        else None,
+        visit_visa=S.PersonRef(
+            id=u.visit_visa.id,
+            ref=u.visit_visa.ref,
+            emp_no=u.visit_visa.code,
+            name=u.visit_visa.full_name,
+            kind="visit_visa",
+        )
+        if u.visit_visa
         else None,
         leave_approval=u.leave_approval,
         asset_categories=cats,

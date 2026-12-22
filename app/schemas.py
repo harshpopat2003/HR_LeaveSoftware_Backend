@@ -648,6 +648,7 @@ class LeaveIn(CamelIn):
     supervisor_name: str = Field("", max_length=150)
     supervisor_designation: str = Field("", max_length=150)
     alternate_employee_id: int | None = None
+    alternate_visit_visa_id: int | None = None  # S, 2026-12-22: or a visit visa person
     last_working_date: date | None = None
     rejoining_date: date | None = None
     liabilities_outstanding: bool | None = None
@@ -674,6 +675,7 @@ class SelfLeaveIn(CamelIn):
     supervisor_name: str = Field("", max_length=150)
     supervisor_designation: str = Field("", max_length=150)
     alternate_employee_id: int | None = None
+    alternate_visit_visa_id: int | None = None  # S, 2026-12-22: or a visit visa person
     last_working_date: date | None = None
     rejoining_date: date | None = None
 
@@ -714,6 +716,7 @@ class Colleague(Camel):
     emp_no: str
     name: str
     designation: str
+    kind: Literal["employee", "visit_visa"] = "employee"  # S, 2026-12-22: visit visa people can cover too
 
 
 class SelfOverview(Camel):
@@ -745,6 +748,7 @@ class LeavePatch(CamelIn):
     supervisor_name: str | None = Field(None, max_length=150)
     supervisor_designation: str | None = Field(None, max_length=150)
     alternate_employee_id: int | None = None
+    alternate_visit_visa_id: int | None = None  # S, 2026-12-22: or a visit visa person
     last_working_date: date | None = None
     rejoining_date: date | None = None
     liabilities_outstanding: bool | None = None
@@ -833,7 +837,8 @@ class LeaveOut(Camel):
     supervisor_name: str
     supervisor_designation: str
     alternate_employee_id: int | None
-    alternate_employee: str
+    alternate_visit_visa_id: int | None = None
+    alternate_employee: str  # "<code> <name>" of the employee or visit visa person
     last_working_date: date | None
     rejoining_date: date | None
     liabilities_outstanding: bool | None
@@ -1059,6 +1064,7 @@ class UserOut(Camel):
     all_companies: bool
     created_at: datetime
     employee: "PersonRef | None" = None  # the employee this login belongs to (Employee role)
+    visit_visa: "PersonRef | None" = None  # or the visit visa person (S, 2026-12-22)
     leave_approval: str | None = None  # manager | hr | finance: the leave approval this person gives
     asset_categories: list[str] = []  # asset categories whose hand-overs this person approves
     login_sent_at: datetime | None = None  # when the login details were last emailed
@@ -1084,6 +1090,8 @@ class UserIn(CamelIn):
     role_id: int
     company_ids: list[int] = []
     employee_id: int | None = None  # needed for the Employee role
+    # S, 2026-12-22: or a visit visa person (username = their SPV code); login_type "employee" covers both codes
+    visit_visa_id: int | None = None
     leave_approval: LeaveApproval | None = None  # which leave approval this person gives
 
 

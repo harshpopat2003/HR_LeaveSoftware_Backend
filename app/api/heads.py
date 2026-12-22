@@ -218,7 +218,11 @@ def team_leave_form(
         joining_date=e.joining_date,
         balances=[present.balance_out(x) for x in facts.balances(e, b, t, rules)],
         leave_types=list_leave_types(False, p, db),
-        colleagues=[S.Colleague(id=x.id, emp_no=x.emp_no, name=x.full_name, designation=x.designation) for x in rows],
+        colleagues=[S.Colleague(id=x.id, emp_no=x.emp_no, name=x.full_name, designation=x.designation) for x in rows]
+        + [
+            S.Colleague(id=v.id, emp_no=v.code, name=v.full_name, designation=v.designation, kind="visit_visa")
+            for v in leave_svc.cover_visas(db, e)
+        ],
         can_apply=e.status == "active",
     )
 
@@ -248,10 +252,7 @@ def record_team_leave(
         raise conflict("Only active employees can have leave recorded here. Ask HR.")
     if body.end_date < body.start_date:
         raise invalid("The last day is before the first day.", {"field": "endDate"})
-    if body.alternate_employee_id is not None:
-        alt = db.get(Employee, body.alternate_employee_id)
-        if alt is None or alt.company_id != e.company_id or alt.status != "active" or alt.id == e.id:
-            raise invalid("Choose the alternate staff from the list.", {"field": "alternateEmployeeId"})
+    leave_svc.check_cover(db, e, body.alternate_employee_id, body.alternate_visit_visa_id)
     lv, warnings = leave_svc.create(db, p, e, S.LeaveIn(**body.model_dump()))
     lv.approvals.append(
         LeaveApproval(

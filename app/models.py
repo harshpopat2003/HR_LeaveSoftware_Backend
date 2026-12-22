@@ -292,6 +292,10 @@ class LeaveRequest(Tracked, Base):
     alternate_employee_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("employees.id", ondelete="SET NULL", use_alter=True, name="fk_users_employee")
     )
+    # S, 2026-12-22: the alternate staff can be a visit visa person instead
+    alternate_visit_visa_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("visit_visas.id", ondelete="SET NULL")
+    )
     last_working_date: Mapped[date | None] = mapped_column(Date)
     rejoining_date: Mapped[date | None] = mapped_column(Date)
     liabilities_outstanding: Mapped[bool | None] = mapped_column(Boolean)
@@ -303,6 +307,7 @@ class LeaveRequest(Tracked, Base):
 
     employee: Mapped[Employee] = relationship(foreign_keys=[employee_id], lazy="joined")
     alternate: Mapped["Employee | None"] = relationship(foreign_keys=[alternate_employee_id], lazy="joined")
+    alternate_visa: Mapped["VisitVisa | None"] = relationship(foreign_keys=[alternate_visit_visa_id], lazy="joined")
     leave_type: Mapped[LeaveType] = relationship(lazy="joined")
     decider: Mapped["User | None"] = relationship(foreign_keys=[decided_by], lazy="joined")
     approvals: Mapped[list["LeaveApproval"]] = relationship(
@@ -432,6 +437,7 @@ class User(Timestamps, Base):
     __tablename__ = "users"
     __table_args__ = (
         Index("ux_users_employee", "employee_id", unique=True),
+        Index("ux_users_visit_visa", "visit_visa_id", unique=True),
         CheckConstraint(
             "leave_approval IS NULL OR leave_approval IN ('manager', 'hr', 'finance')", name="ck_users_leave_approval"
         ),
@@ -450,6 +456,8 @@ class User(Timestamps, Base):
     preferences: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     # the employee this login belongs to (Employee role: sees only this employee's details and assets)
     employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="SET NULL"))
+    # S, 2026-12-22: or the visit visa person it belongs to (username = their SPV code)
+    visit_visa_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("visit_visas.id", ondelete="SET NULL"))
     # which leave approval this person gives (S, 2026-12-11): manager | hr | finance, or none. Set on the Users page,
     # apart from the role, which only says what the person can see and change.
     leave_approval: Mapped[str | None] = mapped_column(String(20))
@@ -466,6 +474,7 @@ class User(Timestamps, Base):
     tour_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the welcome tour
     role: Mapped[Role] = relationship(lazy="joined")
     employee: Mapped["Employee | None"] = relationship(lazy="joined", foreign_keys=[employee_id])
+    visit_visa: Mapped["VisitVisa | None"] = relationship(lazy="joined", foreign_keys=[visit_visa_id])
     companies: Mapped[list[Company]] = relationship(
         secondary="user_company_access", lazy="selectin", order_by="Company.id"
     )

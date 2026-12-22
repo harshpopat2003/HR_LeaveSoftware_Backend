@@ -136,7 +136,7 @@ def test_employee_applies_for_leave_and_sees_own_asset(
     body = {"leaveType": "emergency", "startDate": "2030-03-02", "endDate": "2030-03-04", "reason": "Family",
             "contactHome": "+91 98", "supervisorName": "Mr Boss", "lastWorkingDate": "2030-03-01"}  # fmt: skip
     cols = client.get(f"{API}/self/colleagues", headers=h).json()
-    assert me_emp.id not in [c["id"] for c in cols] and set(cols[0]) == {"id", "empNo", "name", "designation"}
+    assert me_emp.id not in [c["id"] for c in cols] and set(cols[0]) == {"id", "empNo", "name", "designation", "kind"}
     assert client.post(f"{API}/self/leaves", json=body | {"contactHome": ""}, headers=h).status_code == 422
     r = client.post(f"{API}/self/leaves/preview", json=body, headers=h)
     assert r.status_code == 200 and r.json()["days"] == 3

@@ -122,6 +122,19 @@ def preview_leave(
     return S.ValidationOut(ok=v.ok, errors=v.errors, warnings=v.warnings, days=v.days)
 
 
+@router.get("/leaves/alternates/{employee_id}", response_model=list[S.Colleague])
+def leave_alternates(
+    employee_id: int, p: Principal = Depends(require("leaves.edit")), db: Session = Depends(get_db)
+) -> list[S.Colleague]:
+    """S, 2026-12-22: who can be the alternate staff on HR's leave form for this employee: the employee list (HR
+    picks from every employee, as before) is on the page already; this gives the visit visa people who can cover."""
+    e = employees.get(db, p, employee_id)
+    return [
+        S.Colleague(id=v.id, emp_no=v.code, name=v.full_name, designation=v.designation, kind="visit_visa")
+        for v in svc.cover_visas(db, e)
+    ]
+
+
 @router.post("/leaves", response_model=S.LeaveSaved, status_code=201)
 def create_leave(
     body: S.LeaveIn, p: Principal = Depends(require("leaves.edit")), db: Session = Depends(get_db)
