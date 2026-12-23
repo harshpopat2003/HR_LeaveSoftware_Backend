@@ -1677,6 +1677,9 @@ class AssetMoveOut(Camel):
 class ApproverOption(Camel):
     id: int
     name: str
+    # S, 2026-12-23: a role limited to some asset types ("Asset types this role works with") can approve only those
+    # categories; None = every type
+    asset_category_ids: list[int] | None = None
 
 
 class AssetFieldValue(Camel):

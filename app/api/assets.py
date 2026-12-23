@@ -176,6 +176,8 @@ def can_decide(p: Principal | None, c: AssetCategory | None) -> bool:
         return False
     if p.is_admin:
         return True
+    if c is not None and not p.sees_asset_type(c.id):
+        return False  # S, 2026-12-23: a role limited to other asset types never approves this one
     if c is not None and c.approver_roles:
         return p.user.role_id in {x.id for x in c.approver_roles}
     return p.can("assets.approve")
@@ -275,13 +277,23 @@ def _label(a: Asset) -> str:
     return f"{a.code} {a.name}".strip()
 
 
-def _approver_roles(db: Session, p: Principal, role_ids: list[int]) -> list[Role]:
-    """Only the System Administrator sets who approves a category (S, 2026-12-11)."""
+def _approver_roles(db: Session, p: Principal, role_ids: list[int], c: AssetCategory | None = None) -> list[Role]:
+    """Only the System Administrator sets who approves a category (S, 2026-12-11). S, 2026-12-23: a role limited to
+    other asset types cannot be set (it would never see this category's hand-overs)."""
     if not p.is_admin:
         raise forbidden("Only the System Administrator can set who approves a category.")
     roles = list(db.scalars(select(Role).where(Role.id.in_(set(role_ids)))))
     if len(roles) != len(set(role_ids)) or any(x.key == "employee" for x in roles):
         raise invalid("Choose roles (not the Employee role).", {"field": "approverRoleIds"})
+    for r in roles:
+        if r.asset_categories and (c is None or c.id not in {x.id for x in r.asset_categories}):
+            types = ", ".join(x.name for x in r.asset_categories)
+            what = c.name if c is not None else "this category"
+            raise invalid(
+                f"{r.name} works only with {types}. To let it approve {what}, first tick {what} for it on the Roles "
+                "page (Asset types this role works with).",
+                {"field": "approverRoleIds"},
+            )
     return roles
 
 
@@ -329,7 +341,10 @@ def approver_options(
 ) -> list[S.ApproverOption]:
     """Roles that can be set to approve a category's hand-overs (all but the Employee role)."""
     rows = db.scalars(select(Role).where(Role.key != "employee").order_by(Role.name))
-    return [S.ApproverOption(id=r.id, name=r.name) for r in rows]
+    return [
+        S.ApproverOption(id=r.id, name=r.name, asset_category_ids=[c.id for c in r.asset_categories] or None)
+        for r in rows
+    ]
 
 
 @router.get("/asset-categories", response_model=list[S.AssetCategoryOut])
@@ -374,7 +389,7 @@ def create_category(
     )  # fmt: skip
     c.group_field = _group_field(c.fields, body.group_field)
     if body.approver_role_ids:
-        c.approver_roles = _approver_roles(db, p, body.approver_role_ids)
+        c.approver_roles = _approver_roles(db, p, body.approver_role_ids, c)
     db.add(c)
     db.flush()
     audit.record(
@@ -422,7 +437,7 @@ def update_category(
     elif body.fields is not None and c.group_field not in {f["key"] for f in c.fields}:
         c.group_field = ""  # its field was removed
     if body.approver_role_ids is not None and sorted(body.approver_role_ids) != sorted(x.id for x in c.approver_roles):
-        c.approver_roles = _approver_roles(db, p, body.approver_role_ids)
+        c.approver_roles = _approver_roles(db, p, body.approver_role_ids, c)
     c.updated_by = p.id
     db.flush()
     audit.record(
@@ -750,7 +765,7 @@ def _decide(db: Session, p: Principal, move_id: int) -> tuple[AssetMovement, Ass
         raise not_found("Hand-over request")
     if m.status != "pending":
         raise conflict("This request has already been decided.")
-    return m, _asset(db, m.asset_id)
+    return m, _asset(db, m.asset_id, p)
 
 
 @router.post("/asset-requests/{move_id}/approve", response_model=S.AssetMoveOut)

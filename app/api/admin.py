@@ -11,6 +11,7 @@ from app.deps import Principal, current_principal, ensure_company, require
 from app.errors import conflict, forbidden, invalid, not_found
 from app.models import (
     AssetCategory,
+    AssetCategoryApprover,
     AuditLog,
     Company,
     Employee,
@@ -357,6 +358,21 @@ def _asset_types(db: Session, r: Role, ids: list[int]) -> None:
     rows = list(db.scalars(select(AssetCategory).where(AssetCategory.id.in_(ids)))) if ids else []
     if len(rows) != len(ids):
         raise invalid("Unknown asset type.", {"field": "assetCategoryIds"})
+    if ids and r.id is not None:
+        # S, 2026-12-23: the role must keep every type it approves hand-overs for (Asset categories page)
+        approves = db.scalars(
+            select(AssetCategory)
+            .join(AssetCategoryApprover, AssetCategoryApprover.category_id == AssetCategory.id)
+            .where(AssetCategoryApprover.role_id == r.id, AssetCategory.id.not_in(ids))
+            .order_by(AssetCategory.name)
+        ).all()
+        if approves:
+            names = ", ".join(x.name for x in approves)
+            raise invalid(
+                f"{r.name} approves hand-overs for {names}. Tick {names} here too, or first take {r.name} off "
+                '"Approved by roles" for it on the Asset categories page.',
+                {"field": "assetCategoryIds"},
+            )
     r.asset_categories = rows
 
 
