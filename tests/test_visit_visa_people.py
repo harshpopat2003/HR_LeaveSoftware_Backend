@@ -12,7 +12,8 @@ API = "/api/v1"
 
 def _visit(client: TestClient, h: dict[str, str], name: str, company: str = "") -> dict:
     body = {"fullName": name, "visaInDate": "2026-10-10", "visaExpiryDate": "2026-12-16", "company": company,
-            "department": "SALES", "designation": "SALES EXECUTIVE", "joiningDate": "2026-11-12"}  # fmt: skip
+            "division": "PLASTIC", "department": "SALES", "designation": "SALES EXECUTIVE",
+            "joiningDate": "2026-11-12"}  # fmt: skip
     r = client.post(f"{API}/visit-visas", json=body, headers=h)
     assert r.status_code == 201, r.text
     return r.json()

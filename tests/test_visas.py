@@ -1,11 +1,41 @@
+from datetime import date
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AuditLog, Cancellation, Employee, VisitVisa
+from app.models import AuditLog, Cancellation, Employee, FileType, StoredFile, VisitVisa
 from tests.conftest import company_id
 
 V = "/api/v1/visit-visas"
+PAPERS = ("PASSPORT", "VISA", "LABOUR", "EID", "INSURANCE")  # required, with an expiry date
+
+
+def to_evisa(client: TestClient, h: dict[str, str], db: Session, visit_id: int, **extra: object) -> dict:
+    """Move to E-Visa with everything filled, and the documents the last step needs already there."""
+    row = db.get(VisitVisa, visit_id)
+    assert row is not None
+    for k, val in {"company": "Sabin Plastic", "department": "PRODUCTION", "designation": "HELPER"}.items():
+        setattr(row, k, getattr(row, k) or val)
+    row.joining_date = row.joining_date or date(2026, 11, 12)
+    db.flush()
+    assert client.put(f"{V}/{visit_id}/joining-form", json={}, headers=h).status_code == 200
+    r = client.post(f"{V}/{visit_id}/e-visa", json={"category": "B", **extra}, headers=h)
+    assert r.status_code == 200, r.text
+    add_papers(db, visit_id)
+    return r.json()
+
+
+def add_papers(db: Session, visit_id: int, *codes: str) -> None:
+    for t in db.scalars(select(FileType).where(FileType.code.in_(codes or PAPERS))):
+        db.add(
+            StoredFile(
+                file_type_id=t.id, visit_visa_id=visit_id, doc_number=f"{t.code}-1", expiry_date=date(2028, 12, 1),
+                storage_key=f"employees/T{visit_id}/{t.code}", original_name="a.pdf", is_current=True,
+                content_type="application/pdf", size_bytes=9, status="ready", uploaded_on=date(2026, 11, 27),
+            )
+        )  # fmt: skip
+    db.flush()
 
 
 def _visit(client: TestClient, h: dict[str, str], **extra: object) -> dict:
@@ -15,6 +45,7 @@ def _visit(client: TestClient, h: dict[str, str], **extra: object) -> dict:
         "visaInDate": "2026-10-10",
         "visaExpiryDate": "2026-12-16",
         "company": "Sabin Plastic",
+        "division": "Plastic",
         "department": "PRODUCTION",
         "designation": "HELPER",
         "joiningDate": "2026-11-12",
@@ -31,8 +62,10 @@ def test_visit_visa_add_edit_delete(client: TestClient, as_hr: dict[str, str], d
     assert v["code"] == "SPV001" and v["stage"] == "open" and v["remainingDays"] == 19  # today is 2026-11-27
     assert _visit(client, as_hr, code="spv200", fullName="Rahul MK")["code"] == "SPV200"
     assert client.get(f"{V}/next-code", headers=as_hr).json()["code"] == "SPV201"
-    assert client.post(V, json={"fullName": "X", "code": "SPV200"}, headers=as_hr).status_code == 409
-    body = {"fullName": "Amarjit Singh", "visaStatus": "old_company_visa"}
+    assert (
+        client.post(V, json={"fullName": "X", "code": "SPV200", "division": "SIGN"}, headers=as_hr).status_code == 409
+    )
+    body = {"fullName": "Amarjit Singh", "visaStatus": "old_company_visa", "division": "PLASTIC"}
     r = client.put(f"{V}/{v['id']}", json=body, headers=as_hr)
     assert r.status_code == 200 and r.json()["visaStatus"] == "old_company_visa" and r.json()["code"] == "SPV001"
     assert [x["fullName"] for x in client.get(V, params={"q": "rahul"}, headers=as_hr).json()] == ["Rahul MK"]
@@ -65,6 +98,9 @@ def test_convert_visit_visa_to_employee(client: TestClient, as_hr: dict[str, str
         "joiningDate": "2026-11-12",
         "homeState": "PUNJAB",
     }
+    # S, 2026-12-23: from visit visa straight to employee is not possible any more
+    assert client.post(f"{V}/{v['id']}/convert", json=emp, headers=as_hr).status_code == 409
+    to_evisa(client, as_hr, db, v["id"])
     r = client.post(f"{V}/{v['id']}/convert", json=emp, headers=as_hr)
     assert r.status_code == 201, r.text
     assert r.json()["empNo"] == "SPW034"

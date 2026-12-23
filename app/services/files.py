@@ -18,10 +18,11 @@ from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.clock import now_utc, today
-from app.deps import Principal, company_name_check, scope
+from app.deps import Principal, scope, visit_check
 from app.errors import AppError, forbidden, invalid, not_found
-from app.models import AppSetting, Employee, FileType, StoredFile, User, VisitVisa
+from app.models import VISIT_ACTIVE, AppSetting, Employee, FileType, StoredFile, User, VisitVisa
 from app.rules import file_rules as F
+from app.rules.leave_rules import uae_papers
 from app.services import archive, audit
 from app.services import documents as docs
 from app.services import employees as emp_svc
@@ -50,7 +51,8 @@ def employee_owner(e: Employee) -> Owner:
 
 
 def visit_owner(v: VisitVisa) -> Owner:
-    sub = " · ".join(x for x in ("Visit visa", v.designation, v.company) if x)
+    stage = f"E-Visa, {v.emp_no}" if v.stage == "e_visa" else "Visit visa"
+    sub = " · ".join(x for x in (stage, v.designation, v.company) if x)
     return Owner("visit_visa", v.id, v.ref, v.code, v.full_name, sub, None, visit=v)
 
 
@@ -58,7 +60,7 @@ def owner_of(db: Session, p: Principal, kind: str, owner_id: int) -> Owner:
     if kind == "employee":
         return employee_owner(emp_svc.get(db, p, owner_id))
     v = db.get(VisitVisa, owner_id)
-    if v is None or not company_name_check(db, p)(v.company):
+    if v is None or not visit_check(db, p)(v):
         raise not_found("Visit visa person")
     return visit_owner(v)
 
@@ -69,6 +71,55 @@ def _owner_filter(o: Owner) -> ColumnElement[bool]:
 
 def _for_kind(t: FileType, kind: str) -> bool:
     return t.for_employee if kind == "employee" else t.for_visit_visa
+
+
+def _in_folder(t: FileType, o: Owner) -> bool:
+    """E-Visa (S, 2026-12-23): the visa and the other employee documents arrive, so the folder also has their types."""
+    if o.visit is not None and o.visit.stage == "e_visa":
+        return t.for_employee or t.for_visit_visa
+    return _for_kind(t, o.kind)
+
+
+def _required(t: FileType, o: Owner) -> bool:
+    if o.visit is not None and o.visit.stage == "e_visa":
+        uae_only = t.linked_doc in ("residence_visa", "work_permit") and not uae_papers(o.visit.country)
+        return t.required and t.for_employee and not uae_only
+    return t.required and _for_kind(t, o.kind)
+
+
+def evisa_papers(db: Session, v: VisitVisa) -> tuple[list[S.VisitNeed], list[str]]:
+    """What must be uploaded before someone at the E-Visa stage is made an employee (S, 2026-12-23): every required
+    document that has an expiry date, with its number. Then the other required documents still missing; those can
+    come later. A number typed on the visit visa record or the detail form counts when the copy has none."""
+    o = visit_owner(v)
+    form = v.joining_form or {}
+    typed = {
+        "passport": v.passport_number,
+        "residence_visa": form.get("visa_number", ""),
+        "emirates_id": form.get("emirates_id_number", ""),
+    }
+    have = {f.file_type_id: f for f in _ready(db, o) if f.is_current}
+    needs: list[S.VisitNeed] = []
+    later: list[str] = []
+    for t in db.scalars(
+        select(FileType).where(FileType.is_active.is_(True)).order_by(FileType.sort_order, FileType.name)
+    ):
+        if not _required(t, o):
+            continue
+        f = have.get(t.id)
+        if not t.has_expiry:
+            if f is None:
+                later.append(t.name)
+            continue
+        number = ((f.doc_number if f else "") or typed.get(t.linked_doc or "", "") or "").strip()
+        detail = "Not uploaded yet" if f is None else "Number missing" if t.has_number and not number else ""
+        needs.append(
+            S.VisitNeed(
+                key=t.code, label=t.name, done=not detail, detail=detail, doc_type=t.linked_doc, number=number,
+                expiry_date=f.expiry_date if f else None,
+            )
+        )  # fmt: skip
+    return needs, later
 
 
 def may_open(p: Principal, t: FileType) -> bool:
@@ -231,7 +282,7 @@ def folder(db: Session, p: Principal, o: Owner) -> S.FolderOut:
     types = [
         t
         for t in db.scalars(select(FileType).order_by(FileType.sort_order, FileType.name))
-        if (t.is_active and _for_kind(t, o.kind)) or t.id in used
+        if (t.is_active and _in_folder(t, o)) or t.id in used
     ]
     out: list[S.FolderTypeOut] = []
     missing: list[str] = []
@@ -240,8 +291,8 @@ def folder(db: Session, p: Principal, o: Owner) -> S.FolderOut:
         mine = [f for f in files if f.file_type_id == t.id]
         current = sorted((f for f in mine if f.is_current), key=lambda f: f.id)
         older = sorted((f for f in mine if not f.is_current), key=lambda f: f.id, reverse=True)
-        is_missing = t.required and _for_kind(t, o.kind) and not current
-        if t.required and _for_kind(t, o.kind):
+        is_missing = _required(t, o) and not current
+        if _required(t, o):
             required += 1
             uploaded += 0 if is_missing else 1
         if is_missing:
@@ -264,6 +315,7 @@ def folder(db: Session, p: Principal, o: Owner) -> S.FolderOut:
         name=o.name,
         subtitle=o.subtitle,
         can_upload=p.can("files.upload"),
+        number_needed=o.visit is not None and o.visit.stage == "e_visa",
         uploaded=uploaded,
         required=required,
         missing=missing,
@@ -274,7 +326,7 @@ def folder(db: Session, p: Principal, o: Owner) -> S.FolderOut:
 # ---------------------------------------------------------------- upload
 def start(db: Session, p: Principal, o: Owner, body: S.FileStartIn) -> tuple[StoredFile, str]:
     t = db.get(FileType, body.file_type_id)
-    if t is None or not t.is_active or not _for_kind(t, o.kind):
+    if t is None or not t.is_active or not _in_folder(t, o):
         raise invalid("Choose a document type for this folder.", {"field": "fileTypeId"})
     if not may_open(p, t):
         raise forbidden("This document is private. Your role does not open private files.")
@@ -287,6 +339,8 @@ def start(db: Session, p: Principal, o: Owner, body: S.FileStartIn) -> tuple[Sto
         raise invalid("The preview is too large.", {"field": "previewSize"})
     if t.has_expiry and body.expiry_date is None:
         raise invalid(f"Enter the expiry date of the {t.name.lower()}.", {"field": "expiryDate"})
+    if t.has_number and not body.doc_number.strip() and o.visit is not None and o.visit.stage == "e_visa":
+        raise invalid(f"Enter the number of the {t.name.lower()}.", {"field": "docNumber"})
     if body.issue_date and body.expiry_date and body.expiry_date <= body.issue_date:
         raise invalid("The expiry date must be after the issue date.", {"field": "expiryDate"})
     replaces: StoredFile | None = None
@@ -404,7 +458,7 @@ def get_file(db: Session, p: Principal, file_id: int) -> tuple[StoredFile, Owner
             raise not_found("File")
         return f, employee_owner(e)
     v = db.get(VisitVisa, f.visit_visa_id)
-    if v is None or not company_name_check(db, p)(v.company):
+    if v is None or not visit_check(db, p)(v):
         raise not_found("File")
     return f, visit_owner(v)
 
@@ -645,24 +699,29 @@ def folders(
     page: int,
     size: int,
 ) -> S.Page[S.FolderSummaryOut]:
-    types = [t for t in db.scalars(select(FileType).where(FileType.is_active.is_(True))) if _for_kind(t, kind)]
-    required = {t.id: t.name for t in types if t.required}
+    types = list(db.scalars(select(FileType).where(FileType.is_active.is_(True))))
+    required: dict[int, dict[int, str]] = {}  # by person: at the E-Visa stage more is needed
     owners: list[tuple[int, str, str, str, str, str]] = []  # id, code, name, subtitle, status, ref
     if kind == "employee":
         stmt = emp_svc.filtered(scope(p, company_id), q, status=status or None).order_by(Employee.emp_no)
         for e in db.scalars(stmt).unique():
             sub = " · ".join(x for x in (e.designation, e.company.name if e.company else "") if x)
             owners.append((e.id, e.emp_no, e.full_name, sub, e.status, e.ref))
+        everyone = {t.id: t.name for t in types if t.required and t.for_employee}
+        required = {o[0]: everyone for o in owners}
         col = StoredFile.employee_id
     else:
         vstmt = select(VisitVisa).order_by(VisitVisa.code)
         if q:
             like = f"%{q.lower()}%"
             vstmt = vstmt.where(func.lower(VisitVisa.full_name).like(like) | func.lower(VisitVisa.code).like(like))
-        vstmt = vstmt.where(VisitVisa.stage == (status or "open"))
-        ok = company_name_check(db, p)
-        for v in (x for x in db.scalars(vstmt) if ok(x.company)):
-            sub = " · ".join(x for x in (v.designation, v.company) if x)
+        vstmt = vstmt.where(VisitVisa.stage.in_([status] if status else VISIT_ACTIVE))
+        ok = visit_check(db, p)
+        for v in (x for x in db.scalars(vstmt) if ok(x)):
+            person = visit_owner(v)
+            required[v.id] = {t.id: t.name for t in types if _required(t, person)}
+            stage = f"E-Visa, {v.emp_no}" if v.stage == "e_visa" else ""
+            sub = " · ".join(x for x in (stage, v.designation, v.company) if x)
             owners.append((v.id, v.code, v.full_name, sub, v.stage, v.ref))
         col = StoredFile.visit_visa_id
     ids = [o[0] for o in owners]
@@ -685,7 +744,7 @@ def folders(
                 expiring[oid] += 1
     items: list[S.FolderSummaryOut] = []
     for oid, code, name, sub, st, ref in owners:
-        miss = [n for tid, n in required.items() if tid not in have[oid]]
+        miss = [n for tid, n in required[oid].items() if tid not in have[oid]]
         if missing_only and not miss:
             continue
         items.append(
@@ -698,8 +757,8 @@ def folders(
                 subtitle=sub,
                 status=st,
                 files=counts[oid],
-                uploaded=len(required) - len(miss),
-                required=len(required),
+                uploaded=len(required[oid]) - len(miss),
+                required=len(required[oid]),
                 missing=miss,
                 expiring=expiring[oid],
             )

@@ -570,19 +570,24 @@ class ReminderLog(Base):
 
 # ---------------------------------------------------------------- visit visas and cancelled visas
 VISIT_VISA_STATUSES = ("visit_visa", "old_company_visa")
-VISIT_STAGES = ("open", "converted", "cancelled")
+VISIT_STAGES = ("open", "e_visa", "converted", "cancelled")
+VISIT_ACTIVE = ("open", "e_visa")  # still here, not an employee yet: on a visit visa, or the E-Visa in process
 CANCEL_SOURCES = ("visit_visa", "employee")
 
 
 class VisitVisa(Tracked, Base):
     """A person who has arrived on a visit visa and is not an employee yet (SPV codes).
-    'stage' moves from open to converted (made an employee) or cancelled (moved to the cancelled list)."""
+    'stage' moves from open to e_visa (S, 2026-12-23: the employment visa is in process and the real employee ID
+    is given) to converted (made an employee), or to cancelled (moved to the cancelled list)."""
 
     __tablename__ = "visit_visas"
     __table_args__ = (
         CheckConstraint(_in("visa_status", VISIT_VISA_STATUSES), name="ck_visit_visas_visa_status"),
         CheckConstraint(_in("stage", VISIT_STAGES), name="ck_visit_visas_stage"),
         Index("ix_visit_visas_stage", "stage"),
+        Index(
+            "uq_visit_visas_evisa_emp_no", text("lower(emp_no)"), unique=True, postgresql_where=text("stage = 'e_visa'")
+        ),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     ref: Mapped[str] = mapped_column(String(16), unique=True, nullable=False, default=new_ref)
@@ -596,12 +601,18 @@ class VisitVisa(Tracked, Base):
     visa_expiry_date: Mapped[date | None] = mapped_column(Date)
     visa_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="visit_visa")
     company: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")  # actual company name
+    division: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")  # S, 2026-12-23
     department: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
     designation: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
     joining_date: Mapped[date | None] = mapped_column(Date)
     family: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
     comments: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     stage: Mapped[str] = mapped_column(String(10), nullable=False, server_default="open")
+    # S, 2026-12-23: given when the person moves to E-Visa; copied to the employee when they are made one
+    emp_no: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    category: Mapped[str] = mapped_column(String(1), nullable=False, server_default="")
+    country: Mapped[str] = mapped_column(String(10), nullable=False, server_default="UAE")
+    evisa_on: Mapped[date | None] = mapped_column(Date)
     employee_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("employees.id", ondelete="SET NULL"))
     # The paper "Employee Detail Form" filled when the person joins (null = not filled yet). Copied to the
     # employee when they are made an employee.

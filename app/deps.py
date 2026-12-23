@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.errors import AppError, forbidden
-from app.models import Company, Employee, User
+from app.models import Company, Employee, User, VisitVisa
 from app.security import decode_access_token
 
 client_ip: ContextVar[str] = ContextVar("client_ip", default="")
@@ -219,6 +219,15 @@ def company_name_check(db: Session, p: Principal) -> Callable[[str], bool]:
         return lambda name: True
     names = {_plain_name(c.name) for c in visible_companies(db, p)}
     return lambda name: _plain_name(name) in names
+
+
+def visit_check(db: Session, p: Principal) -> Callable[[VisitVisa], bool]:
+    """Visit visa people a login may see: by their division (S, 2026-12-23); someone added before divisions were
+    asked for has none yet and goes by the company written on the visa."""
+    if p.divisions is None:
+        return lambda v: True
+    by_name = company_name_check(db, p)
+    return lambda v: p.sees_division(v.division) if v.division.strip() else by_name(v.company)
 
 
 @dataclass

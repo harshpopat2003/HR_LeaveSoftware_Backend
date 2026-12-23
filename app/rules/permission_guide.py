@@ -39,7 +39,7 @@ SECTIONS: tuple[Section, ...] = (
             Item(
                 "visas.manage",
                 "Handle visit visas and cancellations",
-                "The visit visa list, making someone an employee, and cancelled visas.",
+                "The visit visa list, E-Visa, making someone an employee, and cancelled visas.",
             ),
         ),
     ),

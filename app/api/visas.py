@@ -18,7 +18,7 @@ MANAGE = "visas.manage"
 # ---------------------------------------------------------------- visit visas
 @router.get("/visit-visas", response_model=list[S.VisitVisaOut])
 def list_visit_visas(
-    stage: str | None = Query("open", pattern="^(open|converted|cancelled|all)$"),
+    stage: str | None = Query("open", pattern="^(open|e_visa|active|converted|cancelled|all)$"),
     q: str | None = Query(None, max_length=100),
     p: Principal = Depends(require(MANAGE)),
     db: Session = Depends(get_db),
@@ -30,6 +30,11 @@ def list_visit_visas(
 @router.get("/visit-visas/next-code", response_model=S.NextCode)
 def next_visit_code(p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)) -> S.NextCode:
     return S.NextCode(code=svc.next_visit_code(db))
+
+
+@router.get("/visit-visas/options", response_model=S.VisitOptions)
+def visit_options(p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)) -> S.VisitOptions:
+    return svc.options(db, p)
 
 
 @router.post("/visit-visas", response_model=S.VisitVisaOut, status_code=201)
@@ -73,6 +78,25 @@ def delete_visit_visa(
     svc.delete_visit(db, p, svc.get_visit(db, p, visit_id))
     db.commit()
     return Response(status_code=204)
+
+
+@router.post("/visit-visas/{visit_id}/e-visa", response_model=S.VisitVisaOut)
+def move_to_evisa(
+    visit_id: int, body: S.EVisaIn, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
+) -> S.VisitVisaOut:
+    """S, 2026-12-23: the visa process starts and the person gets their real employee ID."""
+    v = svc.move_to_evisa(db, p, svc.get_visit(db, p, visit_id), body)
+    db.commit()
+    return svc.visit_out(v, today())
+
+
+@router.post("/visit-visas/{visit_id}/e-visa/undo", response_model=S.VisitVisaOut)
+def back_to_visit_visa(
+    visit_id: int, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
+) -> S.VisitVisaOut:
+    v = svc.back_to_visit(db, p, svc.get_visit(db, p, visit_id))
+    db.commit()
+    return svc.visit_out(v, today())
 
 
 @router.post("/visit-visas/{visit_id}/convert", response_model=S.EmployeeOut, status_code=201)

@@ -80,11 +80,12 @@ def test_visit_visa_people_and_names_not_in_the_app(client: TestClient, as_hr, d
     """S, 2026-12-14: visit visa people and people not in the app live in rooms too, count in the numbers, and a
     visit visa person's place moves to the employee when converted."""
     from tests.conftest import company_id
+    from tests.test_visas import to_evisa
 
     acc = client.post(f"{API}/accommodations", json={"kind": "company", "name": "Acc 100"}, headers=as_hr).json()
     acc = client.post(f"{API}/accommodations/{acc['id']}/rooms", json={"roomNo": "3", "beds": 6}, headers=as_hr).json()
     room = acc["rooms"][0]["id"]
-    body = {"fullName": "Rajesh Natarajan", "code": "SPV187", "accommodationRoomId": room}
+    body = {"fullName": "Rajesh Natarajan", "code": "SPV187", "accommodationRoomId": room, "division": "PLASTIC"}
     v = client.post(f"{API}/visit-visas", json=body, headers=as_hr)
     assert v.status_code == 201, v.text
     assert v.json()["accommodationId"] == acc["id"] and v.json()["place"]["roomNo"] == "3"
@@ -105,6 +106,7 @@ def test_visit_visa_people_and_names_not_in_the_app(client: TestClient, as_hr, d
     dept = client.get(f"{API}/departments", params={"company_id": cid}, headers=as_hr).json()[0]
     emp = {"companyId": cid, "departmentId": dept["id"], "empNo": "SPW300", "firstName": "Rajesh",
            "lastName": "Natarajan", "category": "B", "joiningDate": "2026-11-12"}  # fmt: skip
+    to_evisa(client, as_hr, db, v.json()["id"])
     e = client.post(f"{API}/visit-visas/{v.json()['id']}/convert", json=emp, headers=as_hr)
     assert e.status_code == 201, e.text
     assert e.json()["accommodation"]["roomNo"] == "3"

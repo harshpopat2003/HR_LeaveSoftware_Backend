@@ -19,6 +19,7 @@ from app.models import (
     EmployeeDocument,
     EmployeeIncrement,
     User,
+    VisitVisa,
 )
 from app.rules import leave_rules as R
 from app.services import audit, facts, present
@@ -87,12 +88,22 @@ def _check_department(db: Session, company_id: int, department_id: int) -> None:
         raise invalid("The department does not belong to this company.", {"field": "departmentId"})
 
 
-def _check_emp_no(db: Session, emp_no: str, exclude: int | None = None) -> None:
+def check_emp_no(db: Session, emp_no: str, exclude: int | None = None, visit_id: int | None = None) -> None:
+    """Free for this person: no employee has it, and no one at the E-Visa stage was given it (visit_id: the person
+    it was given to)."""
     stmt = select(Employee.id).where(func.lower(Employee.emp_no) == emp_no.lower())
     if exclude:
         stmt = stmt.where(Employee.id != exclude)
     if db.scalar(stmt):
         raise conflict(f"Employee number {emp_no} is already used.", {"field": "empNo"})
+    given = select(VisitVisa.full_name).where(
+        func.lower(VisitVisa.emp_no) == emp_no.lower(), VisitVisa.stage == "e_visa"
+    )
+    if visit_id:
+        given = given.where(VisitVisa.id != visit_id)
+    name = db.scalar(given)
+    if name:
+        raise conflict(f"Employee number {emp_no} is given to {name} (E-Visa).", {"field": "empNo"})
 
 
 def _check_dates(joining: date, leaving: date | None, status: str) -> None:
@@ -141,11 +152,11 @@ def check_division(p: Principal, division: str) -> None:
         raise invalid(f"Your login works with {names} only. Choose that division.", {"field": "division"})
 
 
-def create(db: Session, p: Principal, body: S.EmployeeCreate) -> Employee:
+def create(db: Session, p: Principal, body: S.EmployeeCreate, visit_id: int | None = None) -> Employee:
     ensure_company(p, body.company_id, "Company")
     check_division(p, body.division)
     _check_department(db, body.company_id, body.department_id)
-    _check_emp_no(db, body.emp_no)
+    check_emp_no(db, body.emp_no, visit_id=visit_id)
     _check_dates(body.joining_date, body.leaving_date, body.status)
     _check_increment(body.joining_date, body.last_increment_date)
     types = [d.doc_type for d in body.documents]
@@ -195,7 +206,7 @@ def update(db: Session, p: Principal, e: Employee, body: S.EmployeePatch) -> Emp
     if "company_id" in changes or "department_id" in changes:
         _check_department(db, company_id, department_id)
     if "emp_no" in changes:
-        _check_emp_no(db, changes["emp_no"], e.id)
+        check_emp_no(db, changes["emp_no"], e.id)
     _check_dates(
         changes.get("joining_date", e.joining_date),
         changes.get("leaving_date", e.leaving_date),

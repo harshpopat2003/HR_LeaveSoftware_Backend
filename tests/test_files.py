@@ -304,7 +304,7 @@ def test_naming_pattern(client: TestClient, as_hr: dict[str, str], as_admin: dic
 def test_folders_list_and_visit_visa_files_move_on_make_employee(
     client: TestClient, as_hr: dict[str, str], db: Session, storage: LocalStorage
 ) -> None:
-    from tests.test_visas import V, _visit, company_id
+    from tests.test_visas import V, _visit, company_id, to_evisa
 
     v = _visit(client, as_hr)
     noc = _type(db, "NOC").id
@@ -312,6 +312,7 @@ def test_folders_list_and_visit_visa_files_move_on_make_employee(
     folders = client.get("/api/v1/files/folders", params={"kind": "visit_visa"}, headers=as_hr).json()
     row = next(x for x in folders["items"] if x["id"] == v["id"])
     assert row["uploaded"] == 1 and row["required"] == 6 and "Passport copy" in row["missing"]
+    to_evisa(client, as_hr, db, v["id"])
     cid = company_id(db, "SPL")
     dept = client.get("/api/v1/departments", params={"company_id": cid}, headers=as_hr).json()[0]
     new = client.post(

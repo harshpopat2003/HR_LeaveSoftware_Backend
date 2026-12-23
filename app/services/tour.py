@@ -352,8 +352,8 @@ _CHAPTERS: list[_Chapter] = [
     ),
     _Chapter(
         "/visit-visas", "Visit visas", "Menu, Visas, then Visit visas",
-        [("list", "People on a visit visa", "Days left on each visa, and the button to make the person an "
-          "employee.")],
+        [("list", "People on a visit visa", "Days left on each visa. Each person moves on to E-Visa, where "
+          "they get their employee ID, and then becomes an employee.")],
         _perm("visas.manage"),
     ),
     _Chapter(

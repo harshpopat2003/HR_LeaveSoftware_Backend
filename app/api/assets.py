@@ -18,9 +18,18 @@ from sqlalchemy.orm import Session
 from app import clock
 from app import schemas as S
 from app.db import get_db
-from app.deps import Principal, company_name_check, current_principal, require, scope
+from app.deps import Principal, current_principal, require, scope, visit_check
 from app.errors import conflict, forbidden, invalid, not_found
-from app.models import Asset, AssetCategory, AssetCategoryApprover, AssetMovement, Employee, Role, VisitVisa
+from app.models import (
+    VISIT_ACTIVE,
+    Asset,
+    AssetCategory,
+    AssetCategoryApprover,
+    AssetMovement,
+    Employee,
+    Role,
+    VisitVisa,
+)
 from app.rules import file_rules as F
 from app.services import asset_files, asset_scope, audit, employees, refs, visas
 
@@ -56,7 +65,7 @@ def _who(
 
 def _open_visa(db: Session, p: Principal, visit_id: int) -> VisitVisa:
     v = db.get(VisitVisa, visit_id)
-    if v is None or v.stage != "open" or not company_name_check(db, p)(v.company):
+    if v is None or v.stage not in VISIT_ACTIVE or not visit_check(db, p)(v):
         raise invalid("Choose someone on the visit visa list.", {"field": "visitVisaId"})
     if v.cancel_waiting:
         raise conflict(f"{v.full_name}'s visa is being cancelled.")
@@ -333,13 +342,13 @@ def asset_people(p: Principal = Depends(require("assets.manage")), db: Session =
         q = mine.on(q)
     out = [x for x in (_person(e) for e in db.scalars(q.order_by(Employee.emp_no))) if x]
     visas = db.scalars(
-        select(VisitVisa).where(VisitVisa.stage == "open", VisitVisa.cancel_waiting.is_(None)).order_by(VisitVisa.code)
+        select(VisitVisa)
+        .where(VisitVisa.stage.in_(VISIT_ACTIVE), VisitVisa.cancel_waiting.is_(None))
+        .order_by(VisitVisa.code)
     )
-    ok = company_name_check(db, p)
+    ok = visit_check(db, p)
     return out + [
-        S.PersonRef(id=v.id, ref=v.ref, emp_no=v.code, name=v.full_name, kind="visit_visa")
-        for v in visas
-        if ok(v.company)
+        S.PersonRef(id=v.id, ref=v.ref, emp_no=v.code, name=v.full_name, kind="visit_visa") for v in visas if ok(v)
     ]
 
 

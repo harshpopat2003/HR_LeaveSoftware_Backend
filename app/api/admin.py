@@ -10,6 +10,7 @@ from app.db import get_db
 from app.deps import Principal, current_principal, ensure_company, require
 from app.errors import conflict, forbidden, invalid, not_found
 from app.models import (
+    VISIT_ACTIVE,
     AssetCategory,
     AssetCategoryApprover,
     AuditLog,
@@ -131,7 +132,7 @@ def _link_visit_visa(db: Session, u: User, visit_id: int) -> None:
     username is their SPV code. Once they are made an employee, the System Administrator removes this login and adds
     one with the employee code."""
     v = db.get(VisitVisa, visit_id)
-    if v is None or v.stage != "open":
+    if v is None or v.stage not in VISIT_ACTIVE:
         raise invalid("Choose someone on the visit visa list.", {"field": "employeeId"})
     other = db.scalar(select(User.username).where(User.visit_visa_id == visit_id, User.id != u.id))
     if other:

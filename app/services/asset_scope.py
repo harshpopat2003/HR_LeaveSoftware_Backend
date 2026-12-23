@@ -7,14 +7,14 @@ from typing import Any
 from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
-from app.deps import Principal, company_name_check, scope
+from app.deps import Principal, scope, visit_check
 from app.models import Asset, AssetMovement, Employee, VisitVisa
 
 
 def visa_ids(db: Session, p: Principal) -> list[int]:
-    """Visit visa people of the login's divisions (by the company written on the visa)."""
-    ok = company_name_check(db, p)
-    return [i for i, company in db.execute(select(VisitVisa.id, VisitVisa.company)) if ok(company)]
+    """Visit visa people of the login's divisions ."""
+    ok = visit_check(db, p)
+    return [v.id for v in db.scalars(select(VisitVisa)) if ok(v)]
 
 
 Column = InstrumentedAttribute[Any]

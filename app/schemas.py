@@ -1279,6 +1279,7 @@ class VisitVisaIn(CamelIn):
     visa_expiry_date: date | None = None
     visa_status: VisitVisaStatus = "visit_visa"
     company: str = Field("", max_length=100)
+    division: str = Field("", max_length=40)  # must be given for a new person (S, 2026-12-23)
     department: str = Field("", max_length=100)
     designation: str = Field("", max_length=100)
     joining_date: date | None = None
@@ -1328,6 +1329,38 @@ class JoiningForm(CamelIn):
         return check_bank_account(v)
 
 
+class EVisaIn(CamelIn):
+    """Move a visit visa person to E-Visa, or correct what was chosen then."""
+
+    category: Category
+    country: Country = "UAE"
+    emp_no: str = Field("", max_length=20, pattern=r"^[A-Za-z0-9\-/]*$")  # empty = next number (UAE only)
+
+
+class VisitNeed(Camel):
+    """Something the person needs before the next stage. key: details, form, or the document type's code."""
+
+    key: str
+    label: str
+    done: bool
+    detail: str = ""
+    doc_type: str | None = None  # the Passports & IDs record this document fills
+    number: str = ""
+    expiry_date: date | None = None
+
+
+class VisitCountry(Camel):
+    code: str
+    label: str
+    auto_number: bool  # the next employee ID is worked out from the category
+    last_numbers: list[str] = []  # the last one given for each beginning, to help type the next one
+
+
+class VisitOptions(Camel):
+    divisions: list["DivisionOption"]
+    countries: list[VisitCountry]
+
+
 class VisitVisaOut(Camel):
     id: int
     ref: str  # random code for page addresses (no counting numbers in the address)
@@ -1341,12 +1374,20 @@ class VisitVisaOut(Camel):
     visa_expiry_date: date | None
     visa_status: str
     company: str
+    division: str
     department: str
     designation: str
     joining_date: date | None
     family: str
     comments: str
     stage: str
+    emp_no: str  # the real employee ID, from the E-Visa stage on
+    category: str
+    country: str
+    evisa_on: date | None
+    needs: list[VisitNeed] = []  # what the next stage asks for
+    ready: bool = False  # everything in needs is there
+    also_missing: list[str] = []  # E-Visa: other documents of the folder still missing; they do not hold it up
     employee_id: int | None
     employee_ref: str | None = None
     joining_form: JoiningForm | None = None
@@ -2126,6 +2167,7 @@ class FolderOut(Camel):
     code: str
     name: str
     subtitle: str
+    number_needed: bool = False  # E-Visa: a document with a number is uploaded with it
     can_upload: bool
     uploaded: int
     required: int

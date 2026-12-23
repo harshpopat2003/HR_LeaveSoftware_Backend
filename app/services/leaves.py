@@ -12,7 +12,16 @@ from app import schemas as S
 from app.clock import now_utc, today
 from app.deps import Principal, Scope, ensure_person
 from app.errors import conflict, forbidden, invalid, not_found
-from app.models import AirTicket, Employee, LeaveAdjustment, LeaveApproval, LeaveRequest, LeaveType, VisitVisa
+from app.models import (
+    VISIT_ACTIVE,
+    AirTicket,
+    Employee,
+    LeaveAdjustment,
+    LeaveApproval,
+    LeaveRequest,
+    LeaveType,
+    VisitVisa,
+)
 from app.rules import leave_rules as R
 from app.services import audit, facts, heads
 from app.services.present import FORM_FIELDS
@@ -86,7 +95,7 @@ def _check_form(db: Session, e: Employee, f: dict[str, Any]) -> None:
         if alt is not None:
             raise invalid("Choose one alternate staff.", {"field": "alternateEmployeeId"})
         v = db.get(VisitVisa, alt_visa)
-        if v is None or v.stage != "open":
+        if v is None or v.stage not in VISIT_ACTIVE:
             raise invalid("The alternate staff must be on the visit visa list.", {"field": "alternateEmployeeId"})
     dep, arr = f.get("departure_date"), f.get("arrival_date")
     if dep and arr and arr < dep:
@@ -510,7 +519,9 @@ def cover_visas(db: Session, e: Employee) -> list[VisitVisa]:
     """Visit visa people who can be the alternate staff on an employee's own (or team) leave form (S, 2026-12-22):
     on the open visit visa list, of the employee's company or with no company typed yet, not being cancelled."""
     rows = db.scalars(
-        select(VisitVisa).where(VisitVisa.stage == "open", VisitVisa.cancel_waiting.is_(None)).order_by(VisitVisa.code)
+        select(VisitVisa)
+        .where(VisitVisa.stage.in_(VISIT_ACTIVE), VisitVisa.cancel_waiting.is_(None))
+        .order_by(VisitVisa.code)
     )
     name = e.company.name.strip().lower()
     return [v for v in rows if not v.company.strip() or v.company.strip().lower() == name]

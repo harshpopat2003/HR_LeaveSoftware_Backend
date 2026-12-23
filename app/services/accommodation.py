@@ -8,7 +8,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, object_session
 
 from app import schemas as S
-from app.models import Accommodation, AccommodationOther, AccommodationRoom, Employee, VisitVisa
+from app.models import VISIT_ACTIVE, Accommodation, AccommodationOther, AccommodationRoom, Employee, VisitVisa
 from app.rules import leave_rules as R
 
 
@@ -182,7 +182,9 @@ def load(db: Session, data: list[dict[str, Any]]) -> dict[str, Any]:
                 e.accommodation_id, e.accommodation_room_id = a.id, room_id(pr.get("room", ""))
                 done["people"] += 1
                 continue
-            v = db.scalar(select(VisitVisa).where(func.upper(VisitVisa.code) == code, VisitVisa.stage == "open"))
+            v = db.scalar(
+                select(VisitVisa).where(func.upper(VisitVisa.code) == code, VisitVisa.stage.in_(VISIT_ACTIVE))
+            )
             if v is not None:
                 v.accommodation_id, v.accommodation_room_id = a.id, room_id(pr.get("room", ""))
                 done["people"] += 1

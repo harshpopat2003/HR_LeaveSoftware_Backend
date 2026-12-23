@@ -11,9 +11,9 @@ from sqlalchemy.orm import Session
 from app import clock
 from app import schemas as S
 from app.db import get_db
-from app.deps import Principal, company_name_check, require, scope
+from app.deps import Principal, require, scope, visit_check
 from app.errors import conflict, forbidden, invalid, not_found
-from app.models import Accommodation, AccommodationOther, AccommodationRoom, Employee, VisitVisa
+from app.models import VISIT_ACTIVE, Accommodation, AccommodationOther, AccommodationRoom, Employee, VisitVisa
 from app.services import accommodation as svc
 from app.services import asset_scope, audit, tenancy_files
 
@@ -51,7 +51,7 @@ def _visitors(db: Session, ids: list[int]) -> dict[int, list[VisitVisa]]:
     out: dict[int, list[VisitVisa]] = {i: [] for i in ids}
     if ids:
         for v in db.scalars(
-            select(VisitVisa).where(VisitVisa.accommodation_id.in_(ids), VisitVisa.stage == "open")
+            select(VisitVisa).where(VisitVisa.accommodation_id.in_(ids), VisitVisa.stage.in_(VISIT_ACTIVE))
         ).unique():
             if v.accommodation_id is not None:
                 out[v.accommodation_id].append(v)
@@ -77,7 +77,7 @@ def _with_contract(db: Session, outs: list[S.AccommodationOut]) -> list[S.Accomm
 def _sees(db: Session, p: Principal, person: Employee | VisitVisa | AccommodationOther) -> bool:
     if isinstance(person, Employee):
         return p.sees_person(person)
-    return not isinstance(person, VisitVisa) or company_name_check(db, p)(person.company)
+    return not isinstance(person, VisitVisa) or visit_check(db, p)(person)
 
 
 def _hide(db: Session, p: Principal, outs: list[S.AccommodationOut]) -> None:
@@ -213,7 +213,7 @@ def delete_accommodation(
 ) -> Response:
     a = _get(db, acc_id)
     if db.scalar(select(Employee.id).where(Employee.accommodation_id == a.id).limit(1)) or db.scalar(
-        select(VisitVisa.id).where(VisitVisa.accommodation_id == a.id, VisitVisa.stage == "open").limit(1)
+        select(VisitVisa.id).where(VisitVisa.accommodation_id == a.id, VisitVisa.stage.in_(VISIT_ACTIVE)).limit(1)
     ):
         raise conflict("People are placed here. Move them first.")
     if db.scalar(select(AccommodationOther.id).where(AccommodationOther.accommodation_id == a.id).limit(1)):
@@ -388,7 +388,7 @@ def place_occupant(
         who = f"{person.emp_no} {person.full_name}"
     elif body.kind == "visit_visa":
         person = db.get(VisitVisa, body.id)
-        if person is None or person.stage != "open" or not _sees(db, p, person):
+        if person is None or person.stage not in VISIT_ACTIVE or not _sees(db, p, person):
             raise invalid("Choose an open visit visa.", {"field": "id"})
         before = (person.accommodation_id, person.accommodation_room_id)
         person.accommodation_id, person.accommodation_room_id = a.id, body.room_id

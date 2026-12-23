@@ -8,9 +8,11 @@ from sqlalchemy.orm import Session
 
 from app.models import AssetCategory, VisitVisa
 from tests.conftest import company_id
+from tests.test_visas import to_evisa
 
 API = "/api/v1"
 V = f"{API}/visit-visas"
+NEW = {"fullName": "Ajo George Mani", "visaExpiryDate": "2027-01-10", "division": "PLASTIC"}
 
 
 @pytest.fixture(autouse=True)
@@ -20,7 +22,7 @@ def no_photos(db: Session) -> None:
 
 
 def _setup(client: TestClient, h: dict[str, str]) -> tuple[dict, dict]:
-    v = client.post(V, json={"fullName": "Ajo George Mani", "visaExpiryDate": "2027-01-10"}, headers=h).json()
+    v = client.post(V, json=NEW, headers=h).json()
     cats = client.get(f"{API}/asset-categories", headers=h).json()
     lap = next(c for c in cats if c["name"] == "Laptop")
     a = client.post(f"{API}/assets", json={"categoryId": lap["id"], "code": "LAP-009"}, headers=h).json()
@@ -68,6 +70,7 @@ def test_stop_waiting_and_assets_move_on_convert(client: TestClient, as_hr, db: 
     dept = client.get(f"{API}/departments", params={"company_id": cid}, headers=as_hr).json()[0]
     emp = {"companyId": cid, "departmentId": dept["id"], "empNo": "SPW300", "firstName": "Ajo", "lastName": "Mani",
            "category": "B", "joiningDate": "2026-12-01"}  # fmt: skip
+    to_evisa(client, as_hr, db, v["id"])
     r = client.post(f"{V}/{v['id']}/convert", json=emp, headers=as_hr)
     assert r.status_code == 201, r.text
     got = client.get(f"{API}/assets/{a['id']}", headers=as_hr).json()
