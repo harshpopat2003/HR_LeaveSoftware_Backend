@@ -348,7 +348,7 @@ _CHAPTERS: list[_Chapter] = [
     _Chapter(
         "/leave-salary", "Leave salary", "Menu, Leave & pay, then Leave salary",
         [("list", "Paid and due", "When each person was last paid leave salary and when the next one is due.")],
-        _perm("employees.view"),
+        _perm("leave_salary.view"),
     ),
     _Chapter(
         "/visit-visas", "Visit visas", "Menu, Visas, then Visit visas",

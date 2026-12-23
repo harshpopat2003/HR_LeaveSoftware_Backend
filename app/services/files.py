@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.clock import now_utc, today
-from app.deps import Principal, scope
+from app.deps import Principal, company_name_check, scope
 from app.errors import AppError, forbidden, invalid, not_found
 from app.models import AppSetting, Employee, FileType, StoredFile, User, VisitVisa
 from app.rules import file_rules as F
@@ -58,7 +58,7 @@ def owner_of(db: Session, p: Principal, kind: str, owner_id: int) -> Owner:
     if kind == "employee":
         return employee_owner(emp_svc.get(db, p, owner_id))
     v = db.get(VisitVisa, owner_id)
-    if v is None:
+    if v is None or not company_name_check(db, p)(v.company):
         raise not_found("Visit visa person")
     return visit_owner(v)
 
@@ -161,7 +161,7 @@ def _level(f: StoredFile) -> str | None:
 
 
 def _can_remove(p: Principal, f: StoredFile) -> bool:
-    if f.status != "ready" or not p.can("files.upload"):
+    if f.status != "ready" or not p.can("files.upload") or not may_open(p, f.file_type):
         return False
     if not f.is_current and not p.is_admin:  # an older version stays as the record of what was replaced
         return False
@@ -277,7 +277,7 @@ def start(db: Session, p: Principal, o: Owner, body: S.FileStartIn) -> tuple[Sto
     if t is None or not t.is_active or not _for_kind(t, o.kind):
         raise invalid("Choose a document type for this folder.", {"field": "fileTypeId"})
     if not may_open(p, t):
-        raise forbidden("Only HR and the System Administrator handle this document.")
+        raise forbidden("This document is private. Your role does not open private files.")
     ext = F.CONTENT_TYPES.get(body.content_type)
     if ext is None:
         raise invalid(f"Upload a {F.ACCEPT_LABEL} file.", {"field": "contentType"})
@@ -400,11 +400,11 @@ def get_file(db: Session, p: Principal, file_id: int) -> tuple[StoredFile, Owner
         raise not_found("File")
     if f.employee_id is not None:
         e = db.get(Employee, f.employee_id)
-        if e is None or not p.sees(e.company_id):
+        if e is None or not p.sees_person(e):
             raise not_found("File")
         return f, employee_owner(e)
     v = db.get(VisitVisa, f.visit_visa_id)
-    if v is None:
+    if v is None or not company_name_check(db, p)(v.company):
         raise not_found("File")
     return f, visit_owner(v)
 
@@ -517,7 +517,7 @@ def link(db: Session, p: Principal, f: StoredFile, o: Owner, download: bool, pre
     if f.status != "ready":
         raise not_found("File")
     if not may_open(p, f.file_type):
-        raise forbidden("Only HR and the System Administrator can open this document.")
+        raise forbidden("This document is private. Your role does not open private files.")
     siblings = _ready(db, o)
     name = display_names(siblings, o, patterns(db)).get(f.id) or f"file-{f.id}"
     st = get_storage()
@@ -660,7 +660,8 @@ def folders(
             like = f"%{q.lower()}%"
             vstmt = vstmt.where(func.lower(VisitVisa.full_name).like(like) | func.lower(VisitVisa.code).like(like))
         vstmt = vstmt.where(VisitVisa.stage == (status or "open"))
-        for v in db.scalars(vstmt):
+        ok = company_name_check(db, p)
+        for v in (x for x in db.scalars(vstmt) if ok(x.company)):
             sub = " · ".join(x for x in (v.designation, v.company) if x)
             owners.append((v.id, v.code, v.full_name, sub, v.stage, v.ref))
         col = StoredFile.visit_visa_id

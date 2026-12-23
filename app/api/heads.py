@@ -14,7 +14,7 @@ from app import clock
 from app import schemas as S
 from app.api.leaves import list_leave_types
 from app.db import get_db
-from app.deps import Principal, require
+from app.deps import Principal, ensure_person, require
 from app.errors import conflict, invalid, not_found
 from app.models import Employee, LeaveApproval, LeaveRequest
 from app.services import audit, facts, heads, present
@@ -39,14 +39,15 @@ def _person(e: Employee) -> S.TeamPerson:
 
 # ---------------------------------------------------------------- assigning
 @router.get("/heads", response_model=list[S.HeadOut])
-def list_heads(_: Principal = Depends(require("team.assign")), db: Session = Depends(get_db)) -> list[S.HeadOut]:
+def list_heads(p: Principal = Depends(require("team.assign")), db: Session = Depends(get_db)) -> list[S.HeadOut]:
     """Every head of department (a login with the Head of department role) with the employees assigned to them."""
     out = []
     for u in heads.head_logins(db):
         h = db.get(Employee, u.employee_id)
-        if h is None:
+        if h is None or not p.sees_person(h):
             continue
-        team = db.scalars(select(Employee).where(Employee.head_id == h.id).order_by(Employee.emp_no)).unique()
+        rows = db.scalars(select(Employee).where(Employee.head_id == h.id).order_by(Employee.emp_no)).unique()
+        team = [e for e in rows if p.sees_person(e)]
         out.append(S.HeadOut(head=_person(h), username=u.username, team=[_person(e) for e in team]))
     return out
 
@@ -64,15 +65,16 @@ def set_team(
         raise not_found("Head of department")
     h = db.get(Employee, employee_id)
     assert h is not None
+    ensure_person(p, h, "Head of department")
     want = set(body.employee_ids)
     if employee_id in want:
         raise invalid("A head of department cannot head themselves.", {"field": "employeeIds"})
     found = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_(want))).unique()} if want else {}
-    if len(found) != len(want):
+    if len(found) != len(want) or not all(p.sees_person(e) for e in found.values()):
         raise invalid("One of the employees was not found.", {"field": "employeeIds"})
     current = {e.id: e for e in db.scalars(select(Employee).where(Employee.head_id == h.id)).unique()}
     for eid, e in current.items():
-        if eid not in want:
+        if eid not in want and p.sees_person(e):  # people the login does not see stay in the team
             e.head_id = None
     for e in found.values():
         e.head_id = h.id
@@ -84,7 +86,7 @@ def set_team(
     db.commit()
     u = next(x for x in heads.head_logins(db) if x.employee_id == h.id)
     team = db.scalars(select(Employee).where(Employee.head_id == h.id).order_by(Employee.emp_no)).unique()
-    return S.HeadOut(head=_person(h), username=u.username, team=[_person(e) for e in team])
+    return S.HeadOut(head=_person(h), username=u.username, team=[_person(e) for e in team if p.sees_person(e)])
 
 
 # ---------------------------------------------------------------- the head's own pages

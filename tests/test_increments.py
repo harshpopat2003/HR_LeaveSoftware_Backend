@@ -41,9 +41,11 @@ def record(client: TestClient, h: dict[str, str], emp_id: int, when: str, bodies
     return client.post(f"{API}/increments/{s['incrementId']}/finish", headers=h)
 
 
-def test_record_increment_with_documents(client: TestClient, db: Session, emp, as_hr, headers_for, storage) -> None:  # type: ignore[no-untyped-def]
+def test_record_increment_with_documents(
+    client: TestClient, db: Session, emp, as_hr_manager, headers_for, storage
+) -> None:  # type: ignore[no-untyped-def]
     e: Employee = emp("SPE156")
-    r = record(client, as_hr, e.id, "2026-05-01", [PDF, PDF, PDF], note="Yearly review")
+    r = record(client, as_hr_manager, e.id, "2026-05-01", [PDF, PDF, PDF], note="Yearly review")
     assert r.status_code == 200, r.text
     out = r.json()["increments"]
     assert len(out) == 1 and out[0]["note"] == "Yearly review" and len(out[0]["files"]) == 3
@@ -51,14 +53,14 @@ def test_record_increment_with_documents(client: TestClient, db: Session, emp, a
     db.refresh(e)
     assert str(e.last_increment_date) == "2026-05-01"
     # a newer one moves the last increment date; the date can't be typed by hand any more
-    assert record(client, as_hr, e.id, "2026-10-01", [PDF]).status_code == 200
+    assert record(client, as_hr_manager, e.id, "2026-10-01", [PDF]).status_code == 200
     db.refresh(e)
     assert str(e.last_increment_date) == "2026-10-01"
-    r = client.patch(f"{API}/employees/{e.id}", json={"lastIncrementDate": "2026-11-01"}, headers=as_hr)
+    r = client.patch(f"{API}/employees/{e.id}", json={"lastIncrementDate": "2026-11-01"}, headers=as_hr_manager)
     assert r.status_code == 422
     # removing the newest goes back to the one before
-    newest = client.get(f"{API}/employees/{e.id}/increments", headers=as_hr).json()["increments"][0]
-    assert client.delete(f"{API}/increments/{newest['id']}", headers=as_hr).status_code == 204
+    newest = client.get(f"{API}/employees/{e.id}/increments", headers=as_hr_manager).json()["increments"][0]
+    assert client.delete(f"{API}/increments/{newest['id']}", headers=as_hr_manager).status_code == 204
     kept = [x.name for x in (storage.root / "deleted").rglob("*") if x.is_file()]  # kept, not deleted (S)
     assert len(kept) == 1 and kept[0].startswith("SPE156_") and "_INCREMENT-2026-10-01_1_DELETED-" in kept[0]
     db.refresh(e)
@@ -67,11 +69,11 @@ def test_record_increment_with_documents(client: TestClient, db: Session, emp, a
     assert record(client, headers_for("finance1"), e.id, "2026-12-01", [PDF]).status_code == 200
 
 
-def test_increment_needs_one_to_three_good_documents(client: TestClient, emp, as_hr) -> None:  # type: ignore[no-untyped-def]
+def test_increment_needs_one_to_three_good_documents(client: TestClient, emp, as_hr_manager) -> None:  # type: ignore[no-untyped-def]
     e: Employee = emp("SPE156")
-    assert record(client, as_hr, e.id, "2026-05-01", []).status_code == 422
-    assert record(client, as_hr, e.id, "2026-05-01", [PDF] * 4).status_code == 422
-    assert record(client, as_hr, e.id, "1990-01-01", [PDF]).status_code == 422  # before joining
-    r = record(client, as_hr, e.id, "2026-05-01", [PDF, PNG])  # says PDF, is a PNG
+    assert record(client, as_hr_manager, e.id, "2026-05-01", []).status_code == 422
+    assert record(client, as_hr_manager, e.id, "2026-05-01", [PDF] * 4).status_code == 422
+    assert record(client, as_hr_manager, e.id, "1990-01-01", [PDF]).status_code == 422  # before joining
+    r = record(client, as_hr_manager, e.id, "2026-05-01", [PDF, PNG])  # says PDF, is a PNG
     assert r.status_code == 422 and "not a" in r.json()["error"]["message"]
-    assert client.get(f"{API}/employees/{e.id}/increments", headers=as_hr).json()["increments"] == []
+    assert client.get(f"{API}/employees/{e.id}/increments", headers=as_hr_manager).json()["increments"] == []

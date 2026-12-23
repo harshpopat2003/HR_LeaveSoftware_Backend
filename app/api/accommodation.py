@@ -11,11 +11,11 @@ from sqlalchemy.orm import Session
 from app import clock
 from app import schemas as S
 from app.db import get_db
-from app.deps import Principal, require
-from app.errors import conflict, invalid, not_found
+from app.deps import Principal, company_name_check, require, scope
+from app.errors import conflict, forbidden, invalid, not_found
 from app.models import Accommodation, AccommodationOther, AccommodationRoom, Employee, VisitVisa
 from app.services import accommodation as svc
-from app.services import audit, tenancy_files
+from app.services import asset_scope, audit, tenancy_files
 
 router = APIRouter(tags=["accommodation"])
 
@@ -74,10 +74,39 @@ def _with_contract(db: Session, outs: list[S.AccommodationOut]) -> list[S.Accomm
     return outs
 
 
-def _one(db: Session, a: Accommodation) -> S.AccommodationOut:
+def _sees(db: Session, p: Principal, person: Employee | VisitVisa | AccommodationOther) -> bool:
+    if isinstance(person, Employee):
+        return p.sees_person(person)
+    return not isinstance(person, VisitVisa) or company_name_check(db, p)(person.company)
+
+
+def _hide(db: Session, p: Principal, outs: list[S.AccommodationOut]) -> None:
+    """S, 2026-12-23: a login limited to some divisions sees the names of its own people only. The others still
+    count, so the free beds are right."""
+    if p.divisions is None:
+        return
+    people = scope(p, None)
+    assert people is not None
+    seen = {
+        "employee": set(db.scalars(people.on(select(Employee.id)))),
+        "visit_visa": set(asset_scope.visa_ids(db, p)),
+    }
+    for o in outs:
+        keep = [x for x in o.occupants if x.kind == "other" or x.id in seen[x.kind]]
+        o.hidden_occupants = len(o.occupants) - len(keep)
+        o.occupants = keep
+
+
+def _someone_elses(o: S.AccommodationOut) -> bool:
+    """A person's own flat (outside accommodation, named after them) when that person is of another division."""
+    return o.kind == "outside" and o.hidden_occupants > 0 and not o.occupants
+
+
+def _one(db: Session, p: Principal, a: Accommodation) -> S.AccommodationOut:
     db.refresh(a)
     ids = [a.id]
     out = svc.out(a, _residents(db, ids)[a.id], clock.today(), _visitors(db, ids)[a.id], _others(db, ids)[a.id])
+    _hide(db, p, [out])
     _moved_names(db, [out])
     return _with_contract(db, [out])[0]
 
@@ -106,6 +135,8 @@ def list_accommodations(
     people, visits, others = _residents(db, ids), _visitors(db, ids), _others(db, ids)
     t = clock.today()
     outs = [svc.out(a, people[a.id], t, visits[a.id], others[a.id]) for a in rows]
+    _hide(db, p, outs)
+    outs = [o for o in outs if not _someone_elses(o)]
     _moved_names(db, outs)
     return _with_contract(db, outs)
 
@@ -130,7 +161,10 @@ def accommodation_options(p: Principal = Depends(require("employees.view"))) -> 
 def get_accommodation(
     acc_id: int, p: Principal = Depends(require("employees.view")), db: Session = Depends(get_db)
 ) -> S.AccommodationOut:
-    return _one(db, _get(db, acc_id))
+    out = _one(db, p, _get(db, acc_id))
+    if _someone_elses(out):
+        raise not_found("Accommodation")
+    return out
 
 
 @router.post("/accommodations", response_model=S.AccommodationOut, status_code=201)
@@ -142,7 +176,7 @@ def create_accommodation(
     db.flush()
     audit.record(db, p.id, "create", "accommodation", a.id, after=audit.snap(a), label=f"Accommodation {a.name}")
     db.commit()
-    return _one(db, a)
+    return _one(db, p, a)
 
 
 @router.patch("/accommodations/{acc_id}", response_model=S.AccommodationOut)
@@ -170,7 +204,7 @@ def update_accommodation(
         db, p.id, "update", "accommodation", a.id, before=before, after=audit.snap(a), label=f"Accommodation {a.name}"
     )
     db.commit()
-    return _one(db, a)
+    return _one(db, p, a)
 
 
 @router.delete("/accommodations/{acc_id}", status_code=204)
@@ -207,6 +241,8 @@ def close_accommodation(
     emps = _residents(db, [a.id])[a.id]
     visits = _visitors(db, [a.id])[a.id]
     others = _others(db, [a.id])[a.id]
+    if not (all(_sees(db, p, e) for e in emps) and all(_sees(db, p, v) for v in visits)):
+        raise forbidden("People of another division live here. Someone who sees every division must close it.")
     to: Accommodation | None = None
     if body.move_to_id is not None:
         to = _get(db, body.move_to_id)
@@ -239,7 +275,7 @@ def close_accommodation(
         label=f"Accommodation {a.name} closed" + (f", {moved} moved to {to.name}" if to else ""),
     )  # fmt: skip
     db.commit()
-    return _one(db, a)
+    return _one(db, p, a)
 
 
 @router.post("/accommodations/{acc_id}/reopen", response_model=S.AccommodationOut)
@@ -256,7 +292,7 @@ def reopen_accommodation(
     audit.record(db, p.id, "update", "accommodation", a.id, before=before, after=audit.snap(a),
                  label=f"Accommodation {a.name} reopened")  # fmt: skip
     db.commit()
-    return _one(db, a)
+    return _one(db, p, a)
 
 
 @router.post("/accommodations/{acc_id}/rooms", response_model=S.AccommodationOut, status_code=201)
@@ -282,7 +318,7 @@ def add_room(
         db, p.id, "create", "accommodation_room", r.id, after=audit.snap(r), label=f"{a.name}: room {r.room_no}"
     )
     db.commit()
-    return _one(db, a)
+    return _one(db, p, a)
 
 
 @router.patch("/accommodation-rooms/{room_id}", response_model=S.AccommodationOut)
@@ -305,7 +341,7 @@ def update_room(
     _flush(db, "That room number is already there.")
     audit.record(db, p.id, "update", "accommodation_room", r.id, before=before, after=audit.snap(r))
     db.commit()
-    return _one(db, _get(db, r.accommodation_id))
+    return _one(db, p, _get(db, r.accommodation_id))
 
 
 @router.delete("/accommodation-rooms/{room_id}", response_model=S.AccommodationOut)
@@ -323,7 +359,7 @@ def delete_room(
     audit.record(db, p.id, "delete", "accommodation_room", r.id, before=audit.snap(r))
     db.delete(r)
     db.commit()
-    return _one(db, _get(db, acc_id))
+    return _one(db, p, _get(db, acc_id))
 
 
 # ---------------------------------------------------------------- placing people (S, 2026-12-15)
@@ -345,14 +381,14 @@ def place_occupant(
     person: Employee | VisitVisa | AccommodationOther | None
     if body.kind == "employee":
         person = db.get(Employee, body.id)
-        if person is None or person.status != "active":
+        if person is None or person.status != "active" or not _sees(db, p, person):
             raise invalid("Choose an active employee.", {"field": "id"})
         before = (person.accommodation_id, person.accommodation_room_id)
         person.accommodation_id, person.accommodation_room_id = a.id, body.room_id
         who = f"{person.emp_no} {person.full_name}"
     elif body.kind == "visit_visa":
         person = db.get(VisitVisa, body.id)
-        if person is None or person.stage != "open":
+        if person is None or person.stage != "open" or not _sees(db, p, person):
             raise invalid("Choose an open visit visa.", {"field": "id"})
         before = (person.accommodation_id, person.accommodation_room_id)
         person.accommodation_id, person.accommodation_room_id = a.id, body.room_id
@@ -373,7 +409,7 @@ def place_occupant(
         label=f"{who} placed in {a.name}" + (f", room {room.room_no}" if room else ""),
     )  # fmt: skip
     db.commit()
-    return _one(db, a)
+    return _one(db, p, a)
 
 
 @router.post("/accommodations/{acc_id}/remove", response_model=S.AccommodationOut)
@@ -393,7 +429,7 @@ def remove_occupant(
         person = db.get(VisitVisa, body.id)
     else:
         person = db.get(AccommodationOther, body.id)
-    if person is None:
+    if person is None or not _sees(db, p, person):
         raise not_found("Person")
     if person.accommodation_id != a.id:
         raise conflict("This person does not live here.")
@@ -411,7 +447,7 @@ def remove_occupant(
         )  # fmt: skip
         person.accommodation_id, person.accommodation_room_id = None, None
     db.commit()
-    return _one(db, a)
+    return _one(db, p, a)
 
 
 # ---------------------------------------------------------------- people not in the app (S, 2026-12-14)
@@ -436,7 +472,7 @@ def add_other(
     db.flush()
     audit.record(db, p.id, "create", "accommodation_other", o.id, after=audit.snap(o), label=f"{a.name}: {o.name}")
     db.commit()
-    return _one(db, a)
+    return _one(db, p, a)
 
 
 @router.delete("/accommodation-others/{other_id}", response_model=S.AccommodationOut)
@@ -450,7 +486,7 @@ def delete_other(
     audit.record(db, p.id, "delete", "accommodation_other", o.id, before=audit.snap(o), label=o.name)
     db.delete(o)
     db.commit()
-    return _one(db, _get(db, acc_id))
+    return _one(db, p, _get(db, acc_id))
 
 
 # ---------------------------------------------------------------- tenancy contract (S, 2026-12-12)
@@ -478,4 +514,4 @@ def finish_contract(
         db.commit()  # a bad upload is removed
         raise
     db.commit()
-    return _one(db, a)
+    return _one(db, p, a)

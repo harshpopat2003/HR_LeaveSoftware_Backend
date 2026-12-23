@@ -29,7 +29,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import CITEXT, JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, CITEXT, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -461,6 +461,10 @@ class User(Timestamps, Base):
     # which leave approval this person gives (S, 2026-12-11): manager | hr | finance, or none. Set on the Users page,
     # apart from the role, which only says what the person can see and change.
     leave_approval: Mapped[str | None] = mapped_column(String(20))
+    # S, 2026-12-23: the divisions this person sees (Sanket: PLASTIC, Paul: SIGN); empty = every division
+    divisions: Mapped[list[str]] = mapped_column(
+        ARRAY(String(40)), nullable=False, default=list, server_default=text("'{}'::varchar[]")
+    )
     avatar_key: Mapped[str | None] = mapped_column(String(200))  # profile picture in storage (S, 2026-12-12)
     # the password made for a new login (or set by the administrator), encrypted, until the person changes it, so
     # "Send login details" can email it (S, 2026-12-18); when that email last went out

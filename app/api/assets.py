@@ -18,11 +18,11 @@ from sqlalchemy.orm import Session
 from app import clock
 from app import schemas as S
 from app.db import get_db
-from app.deps import Principal, current_principal, require
+from app.deps import Principal, company_name_check, current_principal, require, scope
 from app.errors import conflict, forbidden, invalid, not_found
 from app.models import Asset, AssetCategory, AssetCategoryApprover, AssetMovement, Employee, Role, VisitVisa
 from app.rules import file_rules as F
-from app.services import asset_files, audit, employees, refs, visas
+from app.services import asset_files, asset_scope, audit, employees, refs, visas
 
 router = APIRouter(tags=["assets"])
 
@@ -54,9 +54,9 @@ def _who(
     return visas.get(visa) if visa else None
 
 
-def _open_visa(db: Session, visit_id: int) -> VisitVisa:
+def _open_visa(db: Session, p: Principal, visit_id: int) -> VisitVisa:
     v = db.get(VisitVisa, visit_id)
-    if v is None or v.stage != "open":
+    if v is None or v.stage != "open" or not company_name_check(db, p)(v.company):
         raise invalid("Choose someone on the visit visa list.", {"field": "visitVisaId"})
     if v.cancel_waiting:
         raise conflict(f"{v.full_name}'s visa is being cancelled.")
@@ -138,6 +138,8 @@ def _category(db: Session, cat_id: int, p: Principal | None = None) -> AssetCate
 def _asset(db: Session, asset_id: int, p: Principal | None = None) -> Asset:
     a = db.get(Asset, asset_id)
     if a is None or (p is not None and not p.sees_asset_type(a.category_id)):
+        raise not_found("Asset")
+    if p is not None and not asset_scope.sees_asset(db, p, a.id):  # with someone of another division
         raise not_found("Asset")
     return a
 
@@ -326,13 +328,19 @@ def asset_people(p: Principal = Depends(require("assets.manage")), db: Session =
     if not (p.can("assets.people") or p.can("employees.view")):
         raise forbidden()
     q = select(Employee).where(Employee.status == "active")
-    if p.company_ids is not None:
-        q = q.where(Employee.company_id.in_(p.company_ids))
+    mine = scope(p, None)
+    if mine is not None:
+        q = mine.on(q)
     out = [x for x in (_person(e) for e in db.scalars(q.order_by(Employee.emp_no))) if x]
     visas = db.scalars(
         select(VisitVisa).where(VisitVisa.stage == "open", VisitVisa.cancel_waiting.is_(None)).order_by(VisitVisa.code)
     )
-    return out + [S.PersonRef(id=v.id, ref=v.ref, emp_no=v.code, name=v.full_name, kind="visit_visa") for v in visas]
+    ok = company_name_check(db, p)
+    return out + [
+        S.PersonRef(id=v.id, ref=v.ref, emp_no=v.code, name=v.full_name, kind="visit_visa")
+        for v in visas
+        if ok(v.company)
+    ]
 
 
 @router.get("/asset-categories/approver-options", response_model=list[S.ApproverOption])
@@ -351,12 +359,11 @@ def approver_options(
 def list_categories(
     p: Principal = Depends(require("assets.view")), db: Session = Depends(get_db)
 ) -> list[S.AssetCategoryOut]:
-    counts: dict[tuple[int, str], int] = {
-        (c, s): n
-        for c, s, n in db.execute(
-            select(Asset.category_id, Asset.status, func.count()).group_by(Asset.category_id, Asset.status)
-        )
-    }
+    cq = select(Asset.category_id, Asset.status, func.count()).group_by(Asset.category_id, Asset.status)
+    mine = asset_scope.assets(db, p)
+    if mine is not None:
+        cq = cq.where(mine)
+    counts: dict[tuple[int, str], int] = {(c, s): n for c, s, n in db.execute(cq)}
     out = []
     for c in db.scalars(select(AssetCategory).order_by(AssetCategory.sort_order, AssetCategory.id)):
         if not p.sees_asset_type(c.id):
@@ -509,6 +516,9 @@ def list_assets(
     q = select(Asset)
     if p.asset_types is not None:
         q = q.where(Asset.category_id.in_(p.asset_types))
+    mine = asset_scope.assets(db, p)
+    if mine is not None:
+        q = q.where(mine)
     if category_id is not None:
         q = q.where(Asset.category_id == category_id)
     if employee_id is not None:
@@ -612,7 +622,7 @@ def give_asset(
     if (body.employee_id is None) == (body.visit_visa_id is None):
         raise invalid("Choose the employee or the visit visa person.", {"field": "employeeId"})
     if body.visit_visa_id is not None:
-        return _give_to_visa(db, p, a, body, _open_visa(db, body.visit_visa_id))
+        return _give_to_visa(db, p, a, body, _open_visa(db, p, body.visit_visa_id))
     e = employees.get(db, p, body.employee_id or 0)
     cat = db.get(AssetCategory, a.category_id)
     condition = asset_files.check_condition(body.condition, bool(cat and cat.photo_slots))
@@ -734,10 +744,12 @@ def list_requests(
         ) + sorted(p.asset_types or [])
         if not mine:
             raise forbidden()
+    mine_only = asset_scope.moves(db, p)
     moves = list(
         db.scalars(
             select(AssetMovement)
             .where(
+                mine_only if mine_only is not None else AssetMovement.id.is_not(None),
                 (AssetMovement.status.in_(("approved", "rejected")) & AssetMovement.decided_at.is_not(None))
                 if status == "decided"
                 else AssetMovement.status == status,
@@ -763,9 +775,12 @@ def _decide(db: Session, p: Principal, move_id: int) -> tuple[AssetMovement, Ass
     m = db.get(AssetMovement, move_id)
     if m is None or m.asset_id is None:
         raise not_found("Hand-over request")
+    a = db.get(Asset, m.asset_id)
+    if a is None or not p.sees_asset_type(a.category_id) or not asset_scope.sees_move(db, p, m.id):
+        raise not_found("Hand-over request")
     if m.status != "pending":
         raise conflict("This request has already been decided.")
-    return m, _asset(db, m.asset_id, p)
+    return m, a
 
 
 @router.post("/asset-requests/{move_id}/approve", response_model=S.AssetMoveOut)
@@ -816,7 +831,6 @@ def cancel_request(
 ) -> S.AssetMoveOut:
     """Withdraws a request that is still waiting (by the person who asked, or anyone with assets.manage)."""
     m, a = _decide(db, p, move_id)
-    _asset(db, a.id, p)
     m.status, m.decided_by, m.decided_at, m.decision_note = "rejected", p.id, clock.now_utc(), WITHDRAWN
     audit.record(db, p.id, "update", "asset_movement", m.id, None, label=f"Asset {_label(a)}: request withdrawn")
     db.commit()

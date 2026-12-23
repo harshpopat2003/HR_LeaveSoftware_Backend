@@ -24,7 +24,7 @@ def list_visit_visas(
     db: Session = Depends(get_db),
 ) -> list[S.VisitVisaOut]:
     t = today()
-    return [svc.visit_out(v, t) for v in svc.list_visits(db, None if stage == "all" else stage, q)]
+    return [svc.visit_out(v, t) for v in svc.list_visits(db, p, None if stage == "all" else stage, q)]
 
 
 @router.get("/visit-visas/next-code", response_model=S.NextCode)
@@ -45,14 +45,14 @@ def create_visit_visa(
 def get_visit_visa(
     visit_id: int, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
 ) -> S.VisitVisaOut:
-    return svc.visit_out(svc.get_visit(db, visit_id), today())
+    return svc.visit_out(svc.get_visit(db, p, visit_id), today())
 
 
 @router.put("/visit-visas/{visit_id}", response_model=S.VisitVisaOut)
 def update_visit_visa(
     visit_id: int, body: S.VisitVisaIn, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
 ) -> S.VisitVisaOut:
-    v = svc.update_visit(db, p, svc.get_visit(db, visit_id), body)
+    v = svc.update_visit(db, p, svc.get_visit(db, p, visit_id), body)
     db.commit()
     return svc.visit_out(v, today())
 
@@ -61,7 +61,7 @@ def update_visit_visa(
 def save_joining_form(
     visit_id: int, body: S.JoiningForm, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
 ) -> S.VisitVisaOut:
-    v = svc.save_joining_form(db, p, svc.get_visit(db, visit_id), body)
+    v = svc.save_joining_form(db, p, svc.get_visit(db, p, visit_id), body)
     db.commit()
     return svc.visit_out(v, today())
 
@@ -70,7 +70,7 @@ def save_joining_form(
 def delete_visit_visa(
     visit_id: int, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
 ) -> Response:
-    svc.delete_visit(db, p, svc.get_visit(db, visit_id))
+    svc.delete_visit(db, p, svc.get_visit(db, p, visit_id))
     db.commit()
     return Response(status_code=204)
 
@@ -84,10 +84,10 @@ def convert_visit_visa(
 ) -> S.EmployeeOut:
     if not p.can("employees.edit"):
         raise forbidden("You need permission to add employees to do this.")
-    e = svc.convert(db, p, svc.get_visit(db, visit_id), body)
+    e = svc.convert(db, p, svc.get_visit(db, p, visit_id), body)
     db.commit()
     db.refresh(e)
-    return present.employee_out(e, today(), RulesCache(db), present.sees_private(p))
+    return present.employee_out(e, today(), RulesCache(db), present.sees_private(p), present.sees_increments(p))
 
 
 @router.post("/visit-visas/{visit_id}/cancel", response_model=S.CancelVisitOut, status_code=201)
@@ -99,7 +99,7 @@ def cancel_visit_visa(
 ) -> S.CancelVisitOut:
     """Moves the visa to cancelled visas, or (S, 2026-12-16) makes it wait while the person's assets are handed
     back; it moves on its own when the last hand-back is approved."""
-    c = svc.cancel_visit(db, p, svc.get_visit(db, visit_id), body)
+    c = svc.cancel_visit(db, p, svc.get_visit(db, p, visit_id), body)
     db.commit()
     return S.CancelVisitOut(cancelled=S.CancellationOut.model_validate(c) if c else None, waiting=c is None)
 
@@ -108,7 +108,7 @@ def cancel_visit_visa(
 def stop_cancel_visit_visa(
     visit_id: int, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
 ) -> S.VisitVisaOut:
-    v = svc.stop_waiting_cancel(db, p, svc.get_visit(db, visit_id))
+    v = svc.stop_waiting_cancel(db, p, svc.get_visit(db, p, visit_id))
     db.commit()
     return svc.visit_out(v, today())
 

@@ -25,7 +25,7 @@ from app.deps import Principal, scope
 from app.errors import AppError, invalid
 from app.models import Asset, AssetCategory, Company, Department, Employee, VisitVisa
 from app.rules import leave_rules as R
-from app.services import audit
+from app.services import asset_scope, audit
 from app.services import documents as docs
 from app.services import employees as emps
 
@@ -408,6 +408,8 @@ def employees_check(db: Session, p: Principal, body: S.SheetIn, apply: bool) -> 
             continue
         seen[key.lower()] = row.line
         plan = _plan_employee(db, e, vals, cols, ln)
+        if not p.sees_division(plan.patch.get("division", e.division)):
+            ln.errors.append("Division: your login does not work with this division.")
         if not ln.changes and not ln.errors:
             unchanged += 1
         elif not ln.errors:
@@ -488,13 +490,15 @@ def _holders(db: Session, assets: list[Asset]) -> dict[int, str]:
     return out
 
 
-def _cat_assets(db: Session, c: AssetCategory) -> list[Asset]:
-    return list(db.scalars(select(Asset).where(Asset.category_id == c.id).order_by(Asset.code)))
+def _cat_assets(db: Session, p: Principal, c: AssetCategory) -> list[Asset]:
+    q = select(Asset).where(Asset.category_id == c.id).order_by(Asset.code)
+    mine = asset_scope.assets(db, p)
+    return list(db.scalars(q if mine is None else q.where(mine)))
 
 
-def asset_sheet(db: Session, cat_id: int) -> S.SheetOut:
+def asset_sheet(db: Session, p: Principal, cat_id: int) -> S.SheetOut:
     c = _sheet_category(db, cat_id)
-    assets = _cat_assets(db, c)
+    assets = _cat_assets(db, p, c)
     holders = _holders(db, assets)
     locked_dates = _doc_dates(c)
     rows = []
@@ -535,7 +539,7 @@ def assets_check(db: Session, p: Principal, cat_id: int, body: S.SheetIn, apply:
 
     c = _sheet_category(db, cat_id)
     cols = {x.key: x for x in _asset_columns(c)}
-    mine = {a.code.lower(): a for a in _cat_assets(db, c)}
+    mine = {a.code.lower(): a for a in _cat_assets(db, p, c)}
     locked_dates = _doc_dates(c)
     next_n = int(_next_code(db, c).rsplit("-", 1)[1])
     width = len(_next_code(db, c).rsplit("-", 1)[1])
@@ -554,7 +558,8 @@ def assets_check(db: Session, p: Principal, cat_id: int, body: S.SheetIn, apply:
         if code and a is None:
             other = db.scalar(select(Asset).where(func.lower(Asset.code) == code.lower()))
             if other is not None:
-                ln.errors.append(f"{other.code} is an asset of another category.")
+                same = other.category_id == c.id  # then it is with someone of a division this login does not see
+                ln.errors.append(f"{other.code} is an asset of another {'division' if same else 'category'}.")
                 continue
             if len(code) > 40 or not re.fullmatch(r"[A-Za-z0-9\-/_. ]+", code):
                 ln.errors.append(f"Asset ID “{code}” can only have letters, numbers and - / _ .")

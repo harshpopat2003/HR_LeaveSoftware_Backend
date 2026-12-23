@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.clock import today
+from app.deps import Scope
 from app.errors import invalid
 from app.models import Company, Employee, LeaveRequest, LeaveType
 from app.rules import leave_rules as R
@@ -25,8 +26,8 @@ SERVICE_BANDS = (
 LEVEL_LABEL = {"expired": "Expired", "urgent": "Expires within 15 days", "soon": "Renewal due"}
 
 
-def _active(db: Session, companies: list[int] | None) -> list[Employee]:
-    return list(db.scalars(filtered(companies, status="active").order_by(Employee.emp_no)).unique())
+def _active(db: Session, people: Scope | None) -> list[Employee]:
+    return list(db.scalars(filtered(people, status="active").order_by(Employee.emp_no)).unique())
 
 
 def _month_start(d: date, back: int) -> date:
@@ -46,25 +47,25 @@ def _band(e: Employee, t: date) -> str:
     return next(k for k, _, lo, hi in SERVICE_BANDS if lo <= m < hi)
 
 
-def _on_leave(db: Session, companies: list[int] | None, on: date) -> list[LeaveRequest]:
-    stmt = leaves.list_stmt(companies, status="approved").where(
+def _on_leave(db: Session, people: Scope | None, on: date) -> list[LeaveRequest]:
+    stmt = leaves.list_stmt(people, status="approved").where(
         LeaveRequest.start_date <= on, or_(LeaveRequest.end_date >= on, LeaveRequest.end_date.is_(None))
     )
     return list(db.scalars(stmt.order_by(LeaveRequest.start_date)).unique())
 
 
-def build(db: Session, companies: list[int] | None, company_id: int | None) -> S.DashboardOut:
+def build(db: Session, people: Scope | None, company_id: int | None) -> S.DashboardOut:
     t = today()
     rules = RulesCache(db)
-    emps = _active(db, companies)
-    pending = db.scalar(select(func.count()).select_from(leaves.list_stmt(companies, status="pending").subquery())) or 0
-    alerts = documents.rows(db, companies, levels=documents.ALERT_LEVELS)
-    on_leave = _on_leave(db, companies, t)
+    emps = _active(db, people)
+    pending = db.scalar(select(func.count()).select_from(leaves.list_stmt(people, status="pending").subquery())) or 0
+    alerts = documents.rows(db, people, levels=documents.ALERT_LEVELS)
+    on_leave = _on_leave(db, people, t)
 
     start = _month_start(t, 11)
     yr_start, yr_end = date(t.year, 1, 1), date(t.year, 12, 31)
     rows = db.execute(
-        leaves.list_stmt(companies, status="approved", date_from=start, date_to=_month_end(t))
+        leaves.list_stmt(people, status="approved", date_from=start, date_to=_month_end(t))
         .with_only_columns(LeaveRequest.start_date, LeaveRequest.end_date, LeaveType.code, Employee.company_id)
         .join(LeaveType, LeaveType.id == LeaveRequest.leave_type_id)
     ).all()
@@ -83,7 +84,7 @@ def build(db: Session, companies: list[int] | None, company_id: int | None) -> S
             }
         )
     yr_rows = db.execute(
-        leaves.list_stmt(companies, status="approved", date_from=yr_start, date_to=yr_end)
+        leaves.list_stmt(people, status="approved", date_from=yr_start, date_to=yr_end)
         .with_only_columns(
             LeaveRequest.start_date, LeaveRequest.end_date, LeaveType.code, LeaveType.name, Employee.company_id
         )
@@ -97,7 +98,7 @@ def build(db: Session, companies: list[int] | None, company_id: int | None) -> S
 
     upcoming = list(
         db.scalars(
-            leaves.list_stmt(companies, date_from=t)
+            leaves.list_stmt(people, date_from=t)
             .where(
                 LeaveRequest.status.in_(("approved", "pending")),
                 LeaveRequest.start_date > t,
@@ -108,8 +109,8 @@ def build(db: Session, companies: list[int] | None, company_id: int | None) -> S
         ).unique()
     )
     comp_q = select(Company).order_by(Company.id)
-    if companies is not None:
-        comp_q = comp_q.where(Company.id.in_(companies))
+    if people is not None:
+        comp_q = comp_q.where(people.companies_with_people())
     comp_count = Counter(e.company_id for e in emps)
     dept = Counter(e.department.name for e in emps)
     bands = Counter(_band(e, t) for e in emps)
@@ -154,7 +155,9 @@ CHARTS = (
 )
 
 
-def drill(db: Session, companies: list[int] | None, chart: str, key: str, private: bool = True) -> S.DrillOut:
+def drill(
+    db: Session, people: Scope | None, chart: str, key: str, private: bool = True, increments: bool = True
+) -> S.DrillOut:
     """Rows behind one bar or slice of a dashboard chart."""
     t = today()
     rules = RulesCache(db)
@@ -165,7 +168,7 @@ def drill(db: Session, companies: list[int] | None, chart: str, key: str, privat
     docs: list[S.DocumentRow] = []
     title = ""
     if chart in ("company", "department", "category", "service"):
-        pool = _active(db, companies)
+        pool = _active(db, people)
         if chart == "company":
             emps = [e for e in pool if str(e.company_id) == key]
             title = f"Employees of {emps[0].company.name}" if emps else "Employees"
@@ -179,13 +182,13 @@ def drill(db: Session, companies: list[int] | None, chart: str, key: str, privat
             emps = [e for e in pool if _band(e, t) == key]
             title = next((label for k, label, _, _ in SERVICE_BANDS if k == key), key)
     elif chart == "documents":
-        docs = documents.rows(db, companies, levels=(key,) if key in documents.ALERT_LEVELS else documents.ALERT_LEVELS)
+        docs = documents.rows(db, people, levels=(key,) if key in documents.ALERT_LEVELS else documents.ALERT_LEVELS)
         title = LEVEL_LABEL.get(key, "Documents needing action")
     elif chart == "leave_type":
         lvs = list(
             db.scalars(
                 leaves.list_stmt(
-                    companies,
+                    people,
                     status="approved",
                     type_code=key,
                     date_from=date(t.year, 1, 1),
@@ -202,27 +205,27 @@ def drill(db: Session, companies: list[int] | None, chart: str, key: str, privat
             raise invalid("Month must look like 2026-03.", {"field": "key"}) from exc
         lvs = list(
             db.scalars(
-                leaves.list_stmt(companies, status="approved", date_from=ms, date_to=_month_end(ms)).order_by(
+                leaves.list_stmt(people, status="approved", date_from=ms, date_to=_month_end(ms)).order_by(
                     LeaveRequest.start_date
                 )
             ).unique()
         )
         title = f"Leave in {ms.strftime('%B %Y')}"
     elif chart == "on_leave":
-        lvs = _on_leave(db, companies, t)
+        lvs = _on_leave(db, people, t)
         title = "On leave today"
     else:
-        lvs = list(db.scalars(leaves.list_stmt(companies, status="pending").order_by(LeaveRequest.start_date)).unique())
+        lvs = list(db.scalars(leaves.list_stmt(people, status="pending").order_by(LeaveRequest.start_date)).unique())
         title = "Waiting for approval"
     return S.DrillOut(
         chart=chart,
         key=key,
         title=title,
-        employees=[present.employee_out(e, t, rules, private) for e in emps],
+        employees=[present.employee_out(e, t, rules, private, increments) for e in emps],
         leaves=[present.leave_out(lv) for lv in lvs],
         documents=docs,
     )
 
 
-def on_leave(db: Session, companies: list[int] | None, on: date) -> list[S.LeaveOut]:
-    return [present.leave_out(lv) for lv in _on_leave(db, companies, on)]
+def on_leave(db: Session, people: Scope | None, on: date) -> list[S.LeaveOut]:
+    return [present.leave_out(lv) for lv in _on_leave(db, people, on)]

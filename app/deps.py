@@ -1,17 +1,19 @@
 """Request dependencies: the signed-in user, permission checks and the company filter."""
 
+import re
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from typing import Any
 
 from fastapi import Depends, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.errors import AppError, forbidden
-from app.models import Company, User
+from app.models import Company, Employee, User
 from app.security import decode_access_token
 
 client_ip: ContextVar[str] = ContextVar("client_ip", default="")
@@ -26,6 +28,7 @@ class Principal:
     user: User
     permissions: frozenset[str]
     company_ids: frozenset[int] | None = field(default=None)  # None = every company
+    divisions: frozenset[str] | None = field(default=None)  # S, 2026-12-23: None = every division
 
     @property
     def id(self) -> int:
@@ -61,11 +64,20 @@ class Principal:
     def sees(self, company_id: int | None) -> bool:
         return self.company_ids is None or company_id in self.company_ids
 
+    def sees_division(self, division: str) -> bool:
+        return self.divisions is None or division.strip().upper() in self.divisions
+
+    def sees_person(self, e: Employee) -> bool:
+        """An employee of a company and a division this login may see."""
+        return self.sees(e.company_id) and self.sees_division(e.division)
+
 
 def principal_for(user: User) -> Principal:
     perms = frozenset(p.key for p in user.role.permissions)
     companies = frozenset(c.id for c in user.companies) if user.companies else None
-    return Principal(user, perms, companies)
+    # the System Administrator always sees every division
+    limited = user.divisions and user.role.key != ADMIN_ROLE
+    return Principal(user, perms, companies, frozenset(user.divisions) if limited else None)
 
 
 def current_principal(
@@ -125,7 +137,33 @@ def require_any(*permissions: str) -> Callable[..., Principal]:
     return check
 
 
-def scope(p: Principal, company_id: int | None) -> list[int] | None:
+@dataclass(frozen=True)
+class Scope:
+    """The employees a list may show: of these companies and these divisions (None = every one)."""
+
+    companies: tuple[int, ...] | None
+    divisions: tuple[str, ...] | None
+
+    def people(self) -> ColumnElement[bool]:
+        cond: ColumnElement[bool] = Employee.id.is_not(None)
+        if self.companies is not None:
+            cond = cond & Employee.company_id.in_(self.companies)
+        if self.divisions is not None:
+            cond = cond & func.upper(func.btrim(Employee.division)).in_(self.divisions)
+        return cond
+
+    def companies_with_people(self) -> ColumnElement[bool]:
+        """For company lists: these companies; with a division limit, only those with people in the divisions."""
+        if self.divisions is not None:
+            return Company.id.in_(self.on(select(Employee.company_id)))
+        return Company.id.in_(self.companies or ())
+
+    def on(self, stmt: Any) -> Any:
+        """Limits a query that already reads from the employees table."""
+        return stmt.where(self.people())
+
+
+def company_scope(p: Principal, company_id: int | None) -> list[int] | None:
     """Companies a list may show. None = no filter (all companies).
     Asking for a company the user may not see is refused."""
     if company_id is not None:
@@ -135,17 +173,52 @@ def scope(p: Principal, company_id: int | None) -> list[int] | None:
     return None if p.company_ids is None else sorted(p.company_ids)
 
 
+def scope(p: Principal, company_id: int | None) -> Scope | None:
+    """Whose records a list may show. None = no filter (every employee)."""
+    companies = company_scope(p, company_id)
+    if companies is None and p.divisions is None:
+        return None
+    return Scope(
+        tuple(companies) if companies is not None else None,
+        tuple(sorted(p.divisions)) if p.divisions is not None else None,
+    )
+
+
 def ensure_company(p: Principal, company_id: int | None, what: str = "Record") -> None:
     """For one record: a company the user may not see looks like it does not exist."""
     if not p.sees(company_id):
         raise AppError(404, "not_found", f"{what} not found.")
 
 
+def ensure_person(p: Principal, e: Employee, what: str = "Employee") -> None:
+    """For one employee, or a record of theirs: outside the login's companies or divisions it looks missing."""
+    if not p.sees_person(e):
+        raise AppError(404, "not_found", f"{what} not found.")
+
+
 def visible_companies(db: Session, p: Principal) -> list[Company]:
+    """A login limited to some divisions gets the companies that have people in them."""
     q = select(Company).order_by(Company.id)
     if p.company_ids is not None:
         q = q.where(Company.id.in_(p.company_ids))
+    if p.divisions is not None:
+        people = Scope(None, tuple(sorted(p.divisions)))
+        q = q.where(Company.id.in_(people.on(select(Employee.company_id))))
     return list(db.scalars(q))
+
+
+def _plain_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def company_name_check(db: Session, p: Principal) -> Callable[[str], bool]:
+    """Visit visa people and most cancelled visas have no division, only a company name in words. A login limited to
+    some divisions sees those whose company has people in its divisions; with no company written they stay hidden.
+    The login without that limit sees them all, as before."""
+    if p.divisions is None:
+        return lambda name: True
+    names = {_plain_name(c.name) for c in visible_companies(db, p)}
+    return lambda name: _plain_name(name) in names
 
 
 @dataclass

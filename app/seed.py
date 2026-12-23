@@ -100,11 +100,13 @@ PERMISSIONS = [
     ("self.view", "See own details and assets, ask to hand back own assets", "My account"),
     ("team.leaves", "Approve first and record leave for the employees they head", "My account"),
     ("team.assign", "Assign employees to a head of department", "Leave"),
-    ("increments.manage", "Record salary increments with their documents", "Employees"),
+    ("increments.manage", "See and record salary increments with their documents", "Increments"),
+    ("leave_salary.view", "See leave salary: who is paid, until when, and what is due", "Leave salary"),
+    ("leave_salary.manage", "Record and correct leave salary payments", "Leave salary"),
     ("licenses.view", "View trade licenses and their documents", "Company"),
     ("licenses.manage", "Add trade licenses, upload and renew their documents", "Company"),
 ]
-# only for employees' own logins (Employee, Head of department): an admin's login is not an employee's
+# about the person's own employee record or team: the administrator's login is not an employee's
 SELF_ONLY = {"self.view", "team.leaves"}
 
 ROLES: list[tuple[str, str, str, list[str]]] = [
@@ -114,74 +116,118 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
         "Full access. Manages logins, roles and permissions, and leave rules.",
         [p[0] for p in PERMISSIONS if p[0] not in SELF_ONLY],
     ),
+    # S, 2026-12-23: the office roles as S approved them on the permission map (migration 0059 sets them live)
     (
         "manager",
         "Manager",
-        "Views data and dashboards, approves asset hand-overs, sees document expiry.",
+        "Views everyone in their divisions, renews documents, gives out assets and approves hand-overs.",
         [
             "dashboard.view",
             "employees.view",
             "leaves.view",
-            "data.export",
+            "team.assign",
+            "leave_salary.view",
+            "increments.manage",
             "documents.view",
-            "reports.view",
+            "documents.edit",
+            "files.view",
+            "files.upload",
             "assets.view",
+            "assets.manage",
             "assets.approve",
             "assets.history",
             "assets.documents",
-            "files.view",
-            "team.assign",
-            "increments.manage",
             "licenses.view",
             "licenses.manage",
+            "reports.view",
+            "data.export",
+            "self.view",
+        ],
+    ),
+    (
+        "hr_manager",
+        "HR manager",
+        "Everything HR does, and also sees leave salary, handles increments and approves asset hand-overs.",
+        [
+            "dashboard.view",
+            "employees.view",
+            "employees.edit",
+            "visas.manage",
+            "leaves.view",
+            "leaves.edit",
+            "team.assign",
+            "leave_salary.view",
+            "increments.manage",
+            "documents.view",
+            "documents.edit",
+            "files.view",
+            "files.upload",
+            "files.private",
+            "assets.view",
+            "assets.manage",
+            "assets.approve",
+            "assets.history",
+            "assets.documents",
+            "reports.view",
+            "data.export",
+            "self.view",
         ],
     ),
     (
         "hr",
         "HR",
-        "Enters and edits employees and leaves. Tracks document renewals.",
+        "Enters and edits employees and leaves, and tracks document renewals. Does not see leave salary or increments.",
         [
             "dashboard.view",
             "employees.view",
             "employees.edit",
+            "visas.manage",
             "leaves.view",
             "leaves.edit",
-            "data.export",
+            "team.assign",
             "documents.view",
             "documents.edit",
-            "visas.manage",
-            "reports.view",
+            "files.view",
+            "files.upload",
+            "files.private",
             "assets.view",
             "assets.manage",
             "assets.history",
             "assets.documents",
-            "files.view",
-            "files.upload",
-            "files.private",
-            "team.assign",
-            "increments.manage",
+            "reports.view",
+            "data.export",
+            "self.view",
         ],
     ),
-]
-
-ROLES.append(
     (
         "finance",
         "Finance",
-        "Views employees, leaves and reports.",
+        "Views employees and leaves, records leave salary and increments, renews documents and handles assets.",
         [
             "dashboard.view",
             "employees.view",
             "leaves.view",
-            "data.export",
-            "reports.view",
             "team.assign",
+            "leave_salary.view",
+            "leave_salary.manage",
             "increments.manage",
+            "documents.view",
+            "documents.edit",
+            "files.view",
+            "files.upload",
+            "assets.view",
+            "assets.manage",
+            "assets.approve",
+            "assets.history",
+            "assets.documents",
             "licenses.view",
             "licenses.manage",
+            "reports.view",
+            "data.export",
+            "self.view",
         ],
-    )
-)
+    ),
+]
 
 ROLES.append(
     (
@@ -269,12 +315,18 @@ def seed_base(db: Session, admin_password: str | None) -> str | None:
         key: _get_or_add(db, Permission, {"key": key}, label=label, group_name=group)
         for key, label, group in PERMISSIONS
     }
+    # S, 2026-12-23: a permission unticked on the Roles page must stay unticked when a seed command is run again, so
+    # only a new role (or a new installation) gets the default list; the administrator always gets everything
+    first_time = db.scalar(select(User.id).limit(1)) is None
     for key, name, desc, keys in ROLES:
+        is_new = db.scalar(select(Role.id).where(Role.key == key)) is None
         same_name = db.scalar(select(Role).where(Role.name == name, Role.key != key))
         if same_name is not None and db.scalar(select(Role.id).where(Role.key == key)) is None:
             same_name.key, same_name.is_system = key, True  # a role made by hand with this name before (S's IT role)
             db.flush()
         role = _get_or_add(db, Role, {"key": key}, name=name, description=desc, is_system=True)
+        if not (first_time or is_new or key == "administrator"):
+            continue
         have = set(db.scalars(select(RolePermission.permission_id).where(RolePermission.role_id == role.id)))
         for k in keys:
             if perms[k].id not in have:

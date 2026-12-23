@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app import schemas as S
 from app.clock import now_utc, today
@@ -22,7 +22,7 @@ from app.deps import Principal
 from app.errors import AppError, forbidden, invalid, not_found
 from app.models import Asset, AssetCategory, AssetFile
 from app.rules import file_rules as F
-from app.services import archive, audit, employees
+from app.services import archive, asset_scope, audit, employees
 from app.services.storage import get_storage, thumb_url
 
 
@@ -56,6 +56,9 @@ def may_upload(p: Principal, a: Asset, kind: str) -> bool:
     if p.user.employee_id is not None and a.employee_id == p.user.employee_id and kind != "document":
         return True  # their own hand-back
     if not p.sees_asset_type(a.category_id):  # S, 2026-12-22: a role limited to some asset types
+        return False
+    db = object_session(a)
+    if db is not None and not asset_scope.sees_asset(db, p, a.id):  # with someone of another division
         return False
     if kind == "document":
         return p.can("assets.documents")

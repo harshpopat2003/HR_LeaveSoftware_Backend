@@ -50,7 +50,14 @@ def sees_private(p: "Principal | None") -> bool:
     return p is None or p.can("employees.edit")
 
 
-def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = True) -> S.EmployeeOut:
+def sees_increments(p: "Principal | None") -> bool:
+    """S, 2026-12-23: the last increment date belongs to the increments, so it follows the same permission."""
+    return p is None or p.can("increments.manage")
+
+
+def employee_out(
+    e: Employee, today: date, rules: RulesCache, private: bool = True, increments: bool = True
+) -> S.EmployeeOut:
     r = rules.get(e.company_id)
     order: dict[str, int] = {t: i for i, t in enumerate(R.DOC_TYPES)}
     docs = sorted(e.documents, key=lambda d: order.get(d.doc_type, 9))
@@ -71,7 +78,7 @@ def employee_out(e: Employee, today: date, rules: RulesCache, private: bool = Tr
         email=e.email,
         status=e.status,
         leaving_date=e.leaving_date,
-        last_increment_date=e.last_increment_date,
+        last_increment_date=e.last_increment_date if increments else None,
         legal_name=e.legal_name,
         date_of_birth=e.date_of_birth,
         visa_sponsor=e.visa_sponsor,
@@ -345,6 +352,7 @@ def user_out(u: User) -> S.UserOut:
         else None,
         leave_approval=u.leave_approval,
         asset_categories=cats,
+        divisions=u.divisions,
         avatar_url=avatars.url(u),
         login_sent_at=u.login_sent_at,
         credentials_waiting=bool(u.initial_password),

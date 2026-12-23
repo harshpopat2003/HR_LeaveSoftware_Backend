@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app import schemas as S
 from app.clock import today
-from app.deps import Principal
+from app.deps import Principal, Scope
 from app.errors import invalid, not_found
 from app.models import DocumentRenewal, Employee, EmployeeDocument, ReminderLog
 from app.rules import leave_rules as R
@@ -86,26 +86,26 @@ def renew(
     return doc, ren
 
 
-def _stmt(companies: list[int] | None, doc_type: str | None = None) -> Select[EmployeeDocument]:
+def _stmt(people: Scope | None, doc_type: str | None = None) -> Select[EmployeeDocument]:
     stmt = (
         select(EmployeeDocument)
         .join(Employee, Employee.id == EmployeeDocument.employee_id)
         .where(Employee.status == "active")
         .options(joinedload(EmployeeDocument.employee))
     )
-    if companies is not None:
-        stmt = stmt.where(Employee.company_id.in_(companies))
+    if people is not None:
+        stmt = people.on(stmt)
     if doc_type:
         stmt = stmt.where(EmployeeDocument.doc_type == doc_type)
     return stmt.order_by(EmployeeDocument.expiry_date, Employee.emp_no)
 
 
 def rows(
-    db: Session, companies: list[int] | None, doc_type: str | None = None, levels: tuple[str, ...] | None = None
+    db: Session, people: Scope | None, doc_type: str | None = None, levels: tuple[str, ...] | None = None
 ) -> list[S.DocumentRow]:
     t = today()
     rules = RulesCache(db)
-    out = [present.document_row(d, t, rules) for d in db.scalars(_stmt(companies, doc_type)).unique()]
+    out = [present.document_row(d, t, rules) for d in db.scalars(_stmt(people, doc_type)).unique()]
     if levels:
         out = [r for r in out if r.level in levels]
     return out
@@ -118,16 +118,16 @@ def needs(e: Employee, doc_type: str) -> bool:
     return True
 
 
-def summary(db: Session, companies: list[int] | None) -> list[S.DocumentsSummaryRow]:
+def summary(db: Session, people: Scope | None) -> list[S.DocumentsSummaryRow]:
     t = today()
     rules = RulesCache(db)
     counts: dict[str, Counter[str]] = {dt: Counter() for dt in R.DOC_TYPES}
-    for d in db.scalars(_stmt(companies)).unique():
+    for d in db.scalars(_stmt(people)).unique():
         _, level = R.document_status(d.doc_type, d.expiry_date, t, rules.get(d.employee.company_id))
         counts[d.doc_type][level] += 1
     emp_stmt = select(Employee).where(Employee.status == "active")
-    if companies is not None:
-        emp_stmt = emp_stmt.where(Employee.company_id.in_(companies))
+    if people is not None:
+        emp_stmt = people.on(emp_stmt)
     active = list(db.scalars(emp_stmt).unique())
     out = []
     for dt in R.DOC_TYPES:
@@ -149,14 +149,14 @@ def summary(db: Session, companies: list[int] | None) -> list[S.DocumentsSummary
     return out
 
 
-def renewals(db: Session, companies: list[int] | None, employee_id: int | None) -> Select[DocumentRenewal]:
+def renewals(db: Session, people: Scope | None, employee_id: int | None) -> Select[DocumentRenewal]:
     stmt = (
         select(DocumentRenewal)
         .join(EmployeeDocument, EmployeeDocument.id == DocumentRenewal.employee_document_id)
         .join(Employee, Employee.id == EmployeeDocument.employee_id)
     )
-    if companies is not None:
-        stmt = stmt.where(Employee.company_id.in_(companies))
+    if people is not None:
+        stmt = people.on(stmt)
     if employee_id is not None:
         stmt = stmt.where(Employee.id == employee_id)
     return stmt.order_by(DocumentRenewal.renewed_on.desc(), DocumentRenewal.id.desc())

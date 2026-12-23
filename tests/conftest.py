@@ -26,7 +26,7 @@ from alembic import command  # noqa: E402
 from app import clock, seed  # noqa: E402
 from app.db import engine, get_db  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Employee, User  # noqa: E402
+from app.models import Employee, Role, User  # noqa: E402
 from app.security import create_access_token  # noqa: E402
 
 TODAY = date(2026, 11, 27)  # the demo data is written around this date
@@ -117,6 +117,22 @@ def approve_all(client, db: Session, leave_id: int, note: str = ""):  # type: ig
 @pytest.fixture
 def as_hr(db: Session) -> dict[str, str]:
     return _headers(db, "hr1")
+
+
+@pytest.fixture
+def as_hr_manager(db: Session) -> dict[str, str]:
+    """hr2 as the HR manager: HR who also sees leave salary and increments (S, 2026-12-23)."""
+    u = db.scalar(select(User).where(User.username == "hr2"))
+    role = db.scalar(select(Role).where(Role.key == "hr_manager"))
+    assert u is not None and role is not None
+    u.role = role
+    db.flush()
+    return _headers(db, "hr2")
+
+
+@pytest.fixture
+def as_finance(db: Session) -> dict[str, str]:
+    return _headers(db, "finance1")
 
 
 @pytest.fixture

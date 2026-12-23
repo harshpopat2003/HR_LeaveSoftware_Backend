@@ -342,30 +342,41 @@ def test_employee_detail_form(
     assert client.patch(url, headers=as_hr, json=many).status_code == 422
 
 
-def test_leave_salary_eligible(client: TestClient, db: Session, as_hr: dict[str, str]) -> None:
+def test_leave_salary_eligible(client: TestClient, db: Session, as_hr_manager: dict[str, str]) -> None:
     # set by the rule when not given: no leave salary for SPE001, SPE003 and Emirati staff
-    r = client.post("/api/v1/employees", json=new_employee(db), headers=as_hr)
+    r = client.post("/api/v1/employees", json=new_employee(db), headers=as_hr_manager)
     assert r.status_code == 201 and r.json()["leaveSalaryEligible"] is True
-    r = client.post("/api/v1/employees", json=new_employee(db, empNo="SPW901", nationality="EMIRATI"), headers=as_hr)
+    r = client.post(
+        "/api/v1/employees", json=new_employee(db, empNo="SPW901", nationality="EMIRATI"), headers=as_hr_manager
+    )
     assert r.json()["leaveSalaryEligible"] is False
-    r = client.post("/api/v1/employees", json=new_employee(db, empNo="SPE003"), headers=as_hr)
+    r = client.post("/api/v1/employees", json=new_employee(db, empNo="SPE003"), headers=as_hr_manager)
     assert r.json()["leaveSalaryEligible"] is False
     body = new_employee(db, empNo="SPW902", division="EMIRATI", leaveSalaryEligible=True)
-    r = client.post("/api/v1/employees", json=body, headers=as_hr)
-    assert r.json()["leaveSalaryEligible"] is True  # what HR chose wins
-    # HR can change it; it cannot be emptied
+    r = client.post("/api/v1/employees", json=body, headers=as_hr_manager)
+    assert r.json()["leaveSalaryEligible"] is True  # what the HR manager chose wins
+    # the HR manager can change it; it cannot be emptied
     url = f"/api/v1/employees/{r.json()['id']}"
-    assert client.patch(url, json={"leaveSalaryEligible": False}, headers=as_hr).json()["leaveSalaryEligible"] is False
-    assert client.patch(url, json={"leaveSalaryEligible": None}, headers=as_hr).status_code == 422
+    assert (
+        client.patch(url, json={"leaveSalaryEligible": False}, headers=as_hr_manager).json()["leaveSalaryEligible"]
+        is False
+    )
+    assert client.patch(url, json={"leaveSalaryEligible": None}, headers=as_hr_manager).status_code == 422
 
 
-def test_last_increment_date(client: TestClient, as_hr: dict[str, str], emp) -> None:
+def test_hr_leaves_leave_salary_to_the_rule(client: TestClient, db: Session, as_hr: dict[str, str]) -> None:
+    body = new_employee(db, empNo="SPW903", nationality="EMIRATI", leaveSalaryEligible=True)
+    r = client.post("/api/v1/employees", json=body, headers=as_hr)
+    assert r.status_code == 201 and r.json()["leaveSalaryEligible"] is False
+
+
+def test_last_increment_date(client: TestClient, as_hr_manager: dict[str, str], emp) -> None:
     e = emp("SPE156")
     url = f"/api/v1/employees/{e.id}"
     day = (e.joining_date + timedelta(days=1)).isoformat()
-    r = client.patch(url, json={"lastIncrementDate": day}, headers=as_hr)
+    r = client.patch(url, json={"lastIncrementDate": day}, headers=as_hr_manager)
     assert r.status_code == 200, r.text
     assert r.json()["lastIncrementDate"] == day
-    assert client.get(url, headers=as_hr).json()["lastIncrementDate"] == day
-    before_joining = client.patch(url, json={"lastIncrementDate": "1990-01-01"}, headers=as_hr)
+    assert client.get(url, headers=as_hr_manager).json()["lastIncrementDate"] == day
+    before_joining = client.patch(url, json={"lastIncrementDate": "1990-01-01"}, headers=as_hr_manager)
     assert before_joining.status_code == 422

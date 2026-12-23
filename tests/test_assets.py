@@ -27,10 +27,10 @@ def test_starting_categories_and_permissions(client: TestClient, as_hr, as_manag
     ]  # fmt: skip
     car = _cat(client, as_hr, "Car")
     assert [f["label"] for f in car["fields"] if f["alert"]] == ["Mulkiya expiry", "Insurance expiry"]
-    # managers see and approve, but do not add
+    # managers see, approve and (S, 2026-12-23) add; a plain employee does not
     assert client.get(f"{API}/assets", headers=as_manager).status_code == 200
     body = {"categoryId": car["id"], "code": "CAR-001", "details": {"plateNumber": "DXB A 1"}}
-    assert client.post(f"{API}/assets", json=body, headers=as_manager).status_code == 403
+    assert client.post(f"{API}/assets", json=body, headers=as_manager).status_code == 201
 
 
 def test_add_give_transfer_return_with_approval(client: TestClient, as_hr, as_manager, emp) -> None:

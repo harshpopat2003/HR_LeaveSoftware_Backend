@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.db import get_db
-from app.deps import Principal, ensure_company, require
+from app.deps import Principal, ensure_person, require
 from app.rules import file_rules as F
 from app.services import employees
 from app.services import increments as svc
@@ -38,7 +38,7 @@ def finish_increment(
 ) -> S.IncrementList:
     """Step 2: once the documents are uploaded. A bad upload removes the whole increment."""
     inc, e = svc.get(db, inc_id)
-    ensure_company(p, e.company_id, "Employee")
+    ensure_person(p, e)
     try:
         svc.finish(db, p, inc, e)
     except Exception:
@@ -51,7 +51,7 @@ def finish_increment(
 @router.delete("/increments/{inc_id}", status_code=204)
 def remove_increment(inc_id: int, p: Principal = Depends(require(PERM)), db: Session = Depends(get_db)) -> Response:
     inc, e = svc.get(db, inc_id)
-    ensure_company(p, e.company_id, "Employee")
+    ensure_person(p, e)
     svc.remove(db, p, inc, e)
     db.commit()
     return Response(status_code=204)

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.db import get_db
-from app.deps import Principal, current_principal, ensure_company, require, scope, visible_companies
+from app.deps import Principal, company_scope, current_principal, ensure_company, require, visible_companies
 from app.errors import conflict, not_found
 from app.models import Company, Department
 from app.services import audit
@@ -25,7 +25,7 @@ def list_departments(
     p: Principal = Depends(require("employees.view")),
     db: Session = Depends(get_db),
 ) -> list[S.DepartmentOut]:
-    companies = scope(p, company_id)
+    companies = company_scope(p, company_id)
     q = select(Department).order_by(Department.company_id, Department.name)
     if companies is not None:
         q = q.where(Department.company_id.in_(companies))

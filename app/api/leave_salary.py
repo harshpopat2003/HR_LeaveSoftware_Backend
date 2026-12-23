@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.db import get_db
-from app.deps import PageParams, Principal, ensure_company, paging, require, scope
+from app.deps import PageParams, Principal, ensure_person, paging, require, scope
 from app.errors import invalid, not_found
 from app.models import Cancellation, Employee, LeaveSalaryPayment
 from app.services import audit, employees
@@ -46,8 +46,8 @@ def _get(db: Session, p: Principal, payment_id: int) -> tuple[LeaveSalaryPayment
     e = db.get(Employee, x.employee_id) if x.employee_id else None
     c = db.get(Cancellation, x.cancellation_id) if x.cancellation_id else None
     if e is not None:
-        ensure_company(p, e.company_id, "Leave salary payment")
-    elif p.company_ids is not None:  # no company link: only logins that see every company
+        ensure_person(p, e, "Leave salary payment")
+    elif scope(p, None) is not None:  # no company or division link: only logins that see everyone
         raise not_found("Leave salary payment")
     return x, e, c
 
@@ -74,7 +74,7 @@ def list_payments(
     employee_id: int | None = None,
     cancellation_id: int | None = None,
     pp: PageParams = Depends(paging),
-    p: Principal = Depends(require("employees.view")),
+    p: Principal = Depends(require("leave_salary.view")),
     db: Session = Depends(get_db),
 ) -> S.Page[S.LeaveSalaryOut]:
     stmt = (
@@ -82,9 +82,9 @@ def list_payments(
         .outerjoin(Employee, Employee.id == LeaveSalaryPayment.employee_id)
         .outerjoin(Cancellation, Cancellation.id == LeaveSalaryPayment.cancellation_id)
     )
-    companies = scope(p, company_id)
-    if companies is not None:  # people only on the cancelled visa list have no company, so they drop out here
-        stmt = stmt.where(Employee.company_id.in_(companies))
+    people = scope(p, company_id)
+    if people is not None:  # people only on the cancelled visa list have no company, so they drop out here
+        stmt = people.on(stmt)
     if employee_id is not None:
         stmt = stmt.where(LeaveSalaryPayment.employee_id == employee_id)
     if cancellation_id is not None:
@@ -101,7 +101,7 @@ def list_payments(
 def record_payment(
     employee_id: int,
     body: S.LeaveSalaryIn,
-    p: Principal = Depends(require("employees.edit")),
+    p: Principal = Depends(require("leave_salary.manage")),
     db: Session = Depends(get_db),
 ) -> S.LeaveSalaryOut:
     e = employees.get(db, p, employee_id)
@@ -114,7 +114,7 @@ def record_payment(
 def record_payment_cancelled(
     cancel_id: int,
     body: S.LeaveSalaryIn,
-    p: Principal = Depends(require("employees.edit")),
+    p: Principal = Depends(require("leave_salary.manage")),
     db: Session = Depends(get_db),
 ) -> S.LeaveSalaryOut:
     """For someone who left: on their employee record if they have one, else on the cancelled visa."""
@@ -126,7 +126,7 @@ def record_payment_cancelled(
         x = LeaveSalaryPayment(employee_id=e.id, **body.model_dump(), created_by=p.id, updated_by=p.id)
         _create(db, p, x, e.company_id)
         return _out(x, {p.id: p.user.full_name}, e, None)
-    if p.company_ids is not None:
+    if scope(p, None) is not None:
         raise not_found("Cancelled visa")
     x = LeaveSalaryPayment(cancellation_id=c.id, **body.model_dump(), created_by=p.id, updated_by=p.id)
     _create(db, p, x, None)
@@ -137,7 +137,7 @@ def record_payment_cancelled(
 def update_payment(
     payment_id: int,
     body: S.LeaveSalaryPatch,
-    p: Principal = Depends(require("employees.edit")),
+    p: Principal = Depends(require("leave_salary.manage")),
     db: Session = Depends(get_db),
 ) -> S.LeaveSalaryOut:
     x, e, c = _get(db, p, payment_id)
@@ -157,7 +157,7 @@ def update_payment(
 
 @router.delete("/leave-salary/{payment_id}", status_code=204)
 def delete_payment(
-    payment_id: int, p: Principal = Depends(require("employees.edit")), db: Session = Depends(get_db)
+    payment_id: int, p: Principal = Depends(require("leave_salary.manage")), db: Session = Depends(get_db)
 ) -> Response:
     x, e, _ = _get(db, p, payment_id)
     company = e.company_id if e else None

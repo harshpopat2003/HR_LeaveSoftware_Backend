@@ -234,19 +234,17 @@ def test_private_types_and_permissions(
         "isPrivate"
     ]
     f = upload(client, as_hr, path, family.id).json()
-    # the manager sees folders, not private files, and cannot upload
+    # Manager and Finance open the folders and upload (S, 2026-12-23), but not the private files
     folder = client.get(f"/api/v1/{path}/files", headers=as_manager).json()
     fam = next(t for t in folder["types"] if t["type"]["code"] == "FAMILY")
-    assert fam["hidden"] and fam["files"] == [] and not folder["canUpload"]
+    assert fam["hidden"] and fam["files"] == [] and folder["canUpload"]
     assert client.get(f"/api/v1/files/{f['id']}/link", headers=as_manager).status_code == 403
-    assert (
-        client.post(
-            f"/api/v1/{path}/files", json={"fileTypeId": 1, "contentType": "image/jpeg", "size": 1}, headers=as_manager
-        ).status_code
-        == 403
-    )
-    # finance has no document access
-    assert client.get(f"/api/v1/{path}/files", headers=headers_for("finance1")).status_code == 403
+    assert client.post(f"/api/v1/files/{f['id']}/remove", json={"note": "x"}, headers=as_manager).status_code == 403
+    for h in (as_manager, headers_for("finance1")):
+        body = {"fileTypeId": family.id, "fileName": "a.pdf", "contentType": "application/pdf", "size": len(PDF)}
+        assert client.post(f"/api/v1/{path}/files", json=body, headers=h).status_code == 403
+    assert upload(client, as_manager, path, _type(db, "CONTRACT").id).status_code == 200
+    assert upload(client, headers_for("finance1"), path, _type(db, "OFFER").id).status_code == 200
 
 
 def test_remove_brings_back_the_previous_version(  # type: ignore[no-untyped-def]

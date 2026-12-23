@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.clock import now_utc, today
-from app.deps import Principal, ensure_company
+from app.deps import Principal, Scope, ensure_person
 from app.errors import conflict, forbidden, invalid, not_found
 from app.models import AirTicket, Employee, LeaveAdjustment, LeaveApproval, LeaveRequest, LeaveType, VisitVisa
 from app.rules import leave_rules as R
@@ -30,7 +30,7 @@ def get(db: Session, p: Principal, leave_id: int) -> LeaveRequest:
     lv = db.get(LeaveRequest, leave_id)
     if lv is None:
         raise not_found("Leave")
-    ensure_company(p, lv.employee.company_id, "Leave")
+    ensure_person(p, lv.employee, "Leave")
     return lv
 
 
@@ -421,10 +421,10 @@ def update_part(db: Session, p: Principal, lv: LeaveRequest, step: str, body: S.
     return lv
 
 
-def follow_ups(db: Session, p: Principal, companies: list[int] | None) -> list[tuple[LeaveRequest, str, list[str]]]:
+def follow_ups(db: Session, p: Principal, people: Scope | None) -> list[tuple[LeaveRequest, str, list[str]]]:
     """Approved leaves (three-step ones) with details this login's department still has to fill."""
     rows = db.scalars(
-        list_stmt(companies, status="approved")
+        list_stmt(people, status="approved")
         .where(LeaveRequest.approvals.any())
         .order_by(LeaveRequest.start_date, LeaveRequest.id)
     ).unique()
@@ -452,7 +452,7 @@ def cancel(db: Session, p: Principal, lv: LeaveRequest, note: str) -> LeaveReque
 
 
 def list_stmt(
-    companies: list[int] | None,
+    people: Scope | None,
     employee_id: int | None = None,
     status: str | None = None,
     type_code: str | None = None,
@@ -460,8 +460,8 @@ def list_stmt(
     date_to: date | None = None,
 ) -> Select[LeaveRequest]:
     stmt = select(LeaveRequest).join(Employee, Employee.id == LeaveRequest.employee_id)
-    if companies is not None:
-        stmt = stmt.where(Employee.company_id.in_(companies))
+    if people is not None:
+        stmt = people.on(stmt)
     if employee_id is not None:
         stmt = stmt.where(LeaveRequest.employee_id == employee_id)
     if status:

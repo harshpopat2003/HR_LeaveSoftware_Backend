@@ -12,6 +12,7 @@ The flow:
 """
 
 import re
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 
@@ -19,7 +20,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, object_session
 
 from app import schemas as S
-from app.deps import Principal, ensure_company
+from app.deps import Principal, company_name_check, ensure_person
 from app.errors import conflict, invalid, not_found
 from app.models import Asset, AssetMovement, Cancellation, Employee, VisitVisa
 from app.services import accommodation, audit, files
@@ -82,19 +83,21 @@ def visit_out(v: VisitVisa, today: date) -> S.VisitVisaOut:
 
 
 # ---------------------------------------------------------------- visit visas
-def list_visits(db: Session, stage: str | None, q: str | None) -> list[VisitVisa]:
+def list_visits(db: Session, p: Principal, stage: str | None, q: str | None) -> list[VisitVisa]:
     stmt = select(VisitVisa)
     if stage:
         stmt = stmt.where(VisitVisa.stage == stage)
     if q:
         like = f"%{q.lower()}%"
         stmt = stmt.where(or_(func.lower(VisitVisa.full_name).like(like), func.lower(VisitVisa.code).like(like)))
-    return list(db.scalars(stmt.order_by(VisitVisa.visa_expiry_date.asc().nulls_last(), VisitVisa.code)))
+    ok = company_name_check(db, p)
+    rows = db.scalars(stmt.order_by(VisitVisa.visa_expiry_date.asc().nulls_last(), VisitVisa.code))
+    return [v for v in rows if ok(v.company)]
 
 
-def get_visit(db: Session, visit_id: int) -> VisitVisa:
+def get_visit(db: Session, p: Principal, visit_id: int) -> VisitVisa:
     v = db.get(VisitVisa, visit_id)
-    if v is None:
+    if v is None or not company_name_check(db, p)(v.company):
         raise not_found("Visit visa record")
     return v
 
@@ -105,6 +108,12 @@ def _check_code(db: Session, code: str, exclude: int | None = None) -> None:
         stmt = stmt.where(VisitVisa.id != exclude)
     if db.scalar(stmt):
         raise conflict(f"Code {code} is already used.", {"field": "code"})
+
+
+def _check_company(db: Session, p: Principal, company: str) -> None:
+    """A login limited to some divisions must choose one of its companies, or the visa would vanish from its list."""
+    if not company_name_check(db, p)(company):
+        raise invalid("Choose a company of your division.", {"field": "company"})
 
 
 def _check_open(v: VisitVisa) -> None:
@@ -121,6 +130,7 @@ def _check_not_leaving(v: VisitVisa) -> None:
 def create_visit(db: Session, p: Principal, body: S.VisitVisaIn) -> VisitVisa:
     code = body.code.upper() or next_visit_code(db)
     _check_code(db, code)
+    _check_company(db, p, body.company)
     data = body.model_dump(exclude={"code"})
     data["accommodation_id"] = emp_svc.check_accommodation(db, body.accommodation_id, body.accommodation_room_id)
     v = VisitVisa(**data, code=code, created_by=p.id, updated_by=p.id)
@@ -134,6 +144,7 @@ def update_visit(db: Session, p: Principal, v: VisitVisa, body: S.VisitVisaIn) -
     before = audit.snap(v)
     code = body.code.upper() or v.code
     _check_code(db, code, exclude=v.id)
+    _check_company(db, p, body.company)
     data = body.model_dump(exclude={"code"})
     data["accommodation_id"] = emp_svc.check_accommodation(db, body.accommodation_id, body.accommodation_room_id)
     for k, val in data.items():
@@ -348,12 +359,14 @@ def list_cancellations(db: Session, p: Principal, q: str | None, source: str | N
             )
         )
     rows = db.scalars(stmt.order_by(Cancellation.last_working_day.desc().nulls_last(), Cancellation.id.desc()))
-    return [c for c in rows if _visible(db, p, c)]
+    ok = _visible(db, p)
+    return [c for c in rows if ok(c)]
 
 
 def leavers(db: Session, p: Principal) -> list[S.LeaverRow]:
     """Former employees (from the cancelled list) with their joining and last working dates, for attrition."""
     rows = db.scalars(select(Cancellation).where(Cancellation.source == "employee").order_by(Cancellation.id))
+    ok = _visible(db, p)
     return [
         S.LeaverRow(
             emp_code=c.emp_code,
@@ -366,21 +379,25 @@ def leavers(db: Session, p: Principal) -> list[S.LeaverRow]:
             last_working_day=c.last_working_day,
         )
         for c in rows
-        if _visible(db, p, c)
+        if ok(c)
     ]
 
 
-def _visible(db: Session, p: Principal, c: Cancellation) -> bool:
-    """A former employee of a company the user may not see stays hidden; everyone else is visible."""
-    if p.company_ids is None or c.employee_id is None:
-        return True
-    e = db.get(Employee, c.employee_id)
-    return e is None or p.sees(e.company_id)
+def _visible(db: Session, p: Principal) -> Callable[[Cancellation], bool]:
+    """A former employee of a company or division the user may not see stays hidden. A cancelled visa without an
+    employee record has no division: a login limited to some divisions sees it by the company written on it."""
+    by_name = company_name_check(db, p)
+
+    def ok(c: Cancellation) -> bool:
+        e = db.get(Employee, c.employee_id) if c.employee_id else None
+        return p.sees_person(e) if e is not None else by_name(c.company)
+
+    return ok
 
 
 def get_cancellation(db: Session, p: Principal, cancel_id: int) -> Cancellation:
     c = db.get(Cancellation, cancel_id)
-    if c is None or not _visible(db, p, c):
+    if c is None or not _visible(db, p)(c):
         raise not_found("Cancelled visa record")
     return c
 
@@ -400,7 +417,7 @@ def undo_cancellation(db: Session, p: Principal, c: Cancellation) -> None:
     if c.source == "employee" and c.employee_id:
         e = db.get(Employee, c.employee_id)
         if e is not None:
-            ensure_company(p, e.company_id, "Employee")
+            ensure_person(p, e)
             e.status, e.leaving_date, e.updated_by = "active", None, p.id
     if c.source == "visit_visa" and c.visit_visa_id:
         v = db.get(VisitVisa, c.visit_visa_id)

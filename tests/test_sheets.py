@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Asset, AssetCategory, EmployeeDocument
+from app.models import Asset, AssetCategory, EmployeeDocument, Role, User
 from app.services.sheets import parse_date
 
 API = "/api/v1"
@@ -111,7 +111,7 @@ def test_employee_department_must_belong_to_company(client: TestClient, as_hr) -
     assert out["errors"] == 1
 
 
-def test_asset_sheet_fill_and_add(client: TestClient, db: Session, as_hr, as_manager) -> None:
+def test_asset_sheet_fill_and_add(client: TestClient, db: Session, as_hr, as_manager, headers_for) -> None:
     lap = db.scalar(select(AssetCategory).where(AssetCategory.code == "LAP"))
     assert lap is not None
     lap.fields = [
@@ -120,7 +120,12 @@ def test_asset_sheet_fill_and_add(client: TestClient, db: Session, as_hr, as_man
     ]
     db.add(Asset(category_id=lap.id, code="LAP-001", name="Dell", details={"serial": "S1"}, status="free"))
     db.flush()
-    assert client.get(f"{API}/sheets/assets/{lap.id}", headers=as_manager).status_code == 403
+    assert client.get(f"{API}/sheets/assets/{lap.id}", headers=as_manager).status_code == 200
+    plain = db.scalar(select(User).where(User.username == "hr2"))  # a login that only sees its own details
+    assert plain is not None
+    plain.role = db.scalars(select(Role).where(Role.key == "employee")).one()
+    db.flush()
+    assert client.get(f"{API}/sheets/assets/{lap.id}", headers=headers_for("hr2")).status_code == 403
     sheet = client.get(f"{API}/sheets/assets/{lap.id}", headers=as_hr).json()
     assert sheet["allowNew"] is True
     assert [c["key"] for c in sheet["columns"]] == [

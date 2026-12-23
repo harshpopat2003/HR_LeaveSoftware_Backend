@@ -121,6 +121,7 @@ class MeOut(Camel):
     approves_leave: bool = False  # gives a leave approval (or is the System Administrator)
     approves_assets: bool = False  # approves asset hand-overs (assets.approve, or set on an asset category)
     asset_types: list[int] | None = None  # S, 2026-12-22: the asset categories this login works with; None = all
+    divisions: list[str] | None = None  # S, 2026-12-23: the divisions this login sees; None = all
     # the line under the name in the sidebar: "SPE122 · SALES EXECUTIVE" for an employee's login, else the role
     subtitle: str = ""
     avatar_url: str | None = None  # profile picture (optional), a link that lasts 12 hours
@@ -1024,6 +1025,36 @@ class PermissionOut(Camel):
     group_name: str
 
 
+class PermissionItem(Camel):
+    key: str
+    title: str
+    help: str
+    needs: list[str] = []  # ticking this one needs these too
+
+
+class PermissionSection(Camel):
+    """One block of the Roles page, in plain words (rules/permission_guide.py)."""
+
+    key: str
+    title: str
+    about: str
+    items: list[PermissionItem]
+
+
+class RolePerson(Camel):
+    id: int
+    name: str
+    username: str
+    is_active: bool
+    leave_approval: str | None = None
+
+
+class RoleStep(Camel):
+    text: str
+    link_label: str = ""
+    link: str = ""
+
+
 class RoleOut(Camel):
     id: int
     key: str
@@ -1033,6 +1064,12 @@ class RoleOut(Camel):
     permissions: list[str]
     user_count: int
     asset_category_ids: list[int] = []  # S, 2026-12-22: the asset types this role works with; empty = every type
+    # S, 2026-12-23, for the Roles page
+    special: bool = False  # an employee's own login: Employee, Head of department, IT asset handler
+    people: list[RolePerson] = []
+    asset_types: list[str] = []  # names of asset_category_ids
+    approves_assets: list[str] = []  # asset types whose hand-overs this role approves (Asset categories page)
+    how_it_works: list[RoleStep] = []
 
 
 class RoleIn(CamelIn):
@@ -1067,6 +1104,7 @@ class UserOut(Camel):
     visit_visa: "PersonRef | None" = None  # or the visit visa person (S, 2026-12-22)
     leave_approval: str | None = None  # manager | hr | finance: the leave approval this person gives
     asset_categories: list[str] = []  # asset categories whose hand-overs this person approves
+    divisions: list[str] = []  # S, 2026-12-23: the divisions this login sees; empty = every division
     login_sent_at: datetime | None = None  # when the login details were last emailed
     credentials_waiting: bool = False  # a password made by the app or the administrator is waiting to be emailed
     reset_link_sent_at: datetime | None = None  # the last password reset link emailed to this login
@@ -1093,6 +1131,7 @@ class UserIn(CamelIn):
     # S, 2026-12-22: or a visit visa person (username = their SPV code); login_type "employee" covers both codes
     visit_visa_id: int | None = None
     leave_approval: LeaveApproval | None = None  # which leave approval this person gives
+    divisions: list[str] = []  # S, 2026-12-23: the divisions this login sees; empty = every division
 
 
 class UserPatch(CamelIn):
@@ -1103,6 +1142,15 @@ class UserPatch(CamelIn):
     unlock: bool | None = None
     employee_id: int | None = None  # None with the field sent: no employee
     leave_approval: LeaveApproval | None = None  # None with the field sent: gives no leave approval
+    divisions: list[str] | None = None  # sent empty: every division
+
+
+class DivisionOption(Camel):
+    """A division to choose on the Users page, with how many active employees it has."""
+
+    key: str
+    name: str
+    people: int
 
 
 class UserRemoved(Camel):
@@ -1883,6 +1931,7 @@ class AccommodationOut(Camel):
     beds: int | None  # all rooms' beds (None while any room's beds are not given), or the place's own beds
     place_beds: int | None  # beds kept on the place itself (a place without rooms)
     occupants: list[OccupantOut]  # employees, visit visa people and others, all counted
+    hidden_occupants: int = 0  # S, 2026-12-23: people of divisions this login does not see (counted, not named)
     contract: TenancyFileOut | None = None  # the current tenancy contract (outside accommodation)
     older_contracts: list[TenancyFileOut] = []
     closed_on: date | None = None  # S, 2026-12-15: closed places are history; nobody lives there

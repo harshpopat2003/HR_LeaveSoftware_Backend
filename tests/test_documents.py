@@ -88,12 +88,13 @@ def test_daily_reminder_once_a_day(client: TestClient, as_manager: dict[str, str
     assert len(db.scalars(select(ReminderLog)).all()) == 1
 
 
-def test_manager_cannot_edit_documents(client: TestClient, as_manager: dict[str, str], emp) -> None:
+def test_office_roles_renew_documents(
+    client: TestClient, as_manager: dict[str, str], as_finance: dict[str, str], emp
+) -> None:
     e = emp("SPW009")
-    r = client.post(
-        f"/api/v1/employees/{e.id}/documents/passport/renew", json={"newExpiry": "2036-01-01"}, headers=as_manager
-    )
-    assert r.status_code == 403
+    url = f"/api/v1/employees/{e.id}/documents/passport/renew"
+    assert client.post(url, json={"newExpiry": "2036-01-01"}, headers=as_manager).status_code == 201
+    assert client.post(url, json={"newExpiry": "2037-01-01"}, headers=as_finance).status_code == 201
 
 
 def test_uae_nationals_need_no_residence_visa_or_work_permit(

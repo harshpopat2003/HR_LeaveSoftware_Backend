@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app import schemas as S
 from app.clock import now_utc, today
 from app.db import get_db
-from app.deps import Principal, require, scope
+from app.deps import Principal, Scope, require, scope
 from app.models import AirTicket, Employee, LeaveRequest
 from app.rules import leave_rules as R
 from app.services import documents, employees, facts, leaves, present
@@ -21,9 +21,9 @@ router = APIRouter(prefix="/reports", tags=["reports"])
 EmpStatus = Literal["active", "inactive", "left"]
 
 
-def _employees(db: Session, companies: list[int] | None, status: str | None) -> list[Employee]:
+def _employees(db: Session, people: Scope | None, status: str | None) -> list[Employee]:
     return list(
-        db.scalars(employees.filtered(companies, status=status).order_by(Employee.company_id, Employee.emp_no)).unique()
+        db.scalars(employees.filtered(people, status=status).order_by(Employee.company_id, Employee.emp_no)).unique()
     )
 
 
@@ -36,7 +36,8 @@ def report_employees(
 ) -> list[S.EmployeeOut]:
     rules, t = RulesCache(db), today()
     return [
-        present.employee_out(e, t, rules, present.sees_private(p)) for e in _employees(db, scope(p, company_id), status)
+        present.employee_out(e, t, rules, present.sees_private(p), present.sees_increments(p))
+        for e in _employees(db, scope(p, company_id), status)
     ]
 
 
@@ -82,7 +83,7 @@ def report_leave_history(
         last_annual = next((lv for lv in reversed(approved) if lv.type_code == "annual" and lv.start <= t), None)
         out.append(
             S.LeaveHistoryRow(
-                employee=present.employee_out(e, t, rules, present.sees_private(p)),
+                employee=present.employee_out(e, t, rules, present.sees_private(p), present.sees_increments(p)),
                 leaves=[present.leave_brief(lv, R.leave_days(lv.start, lv.end, r)) for lv in approved],
                 balances=[present.balance_out(x) for x in facts.balances(e, b, t, rules)],
                 ticket=present.ticket_info_out(facts.ticket(e, b, t, rules)),
@@ -97,11 +98,11 @@ def report_full(
     company_id: int | None = None, p: Principal = Depends(require("data.export")), db: Session = Depends(get_db)
 ) -> S.FullReport:
     """Everything for the full workbook: employees, leaves, documents, tickets and renewals."""
-    companies = scope(p, company_id)
+    people = scope(p, company_id)
     rules, t = RulesCache(db), today()
-    emps = _employees(db, companies, None)
+    emps = _employees(db, people, None)
     ids = [e.id for e in emps]
-    lv_rows = db.scalars(leaves.list_stmt(companies).order_by(LeaveRequest.start_date, LeaveRequest.id)).unique()
+    lv_rows = db.scalars(leaves.list_stmt(people).order_by(LeaveRequest.start_date, LeaveRequest.id)).unique()
     tk = (
         list(
             db.scalars(
@@ -113,13 +114,15 @@ def report_full(
         if ids
         else []
     )
-    ren = list(db.scalars(documents.renewals(db, companies, None)).unique())
+    ren = list(db.scalars(documents.renewals(db, people, None)).unique())
     names = employees.user_names(db, {x.issued_by for x in tk} | {x.renewed_by for x in ren})
     return S.FullReport(
         generated_at=now_utc(),
-        employees=[present.employee_out(e, t, rules, present.sees_private(p)) for e in emps],
+        employees=[
+            present.employee_out(e, t, rules, present.sees_private(p), present.sees_increments(p)) for e in emps
+        ],
         leaves=[present.leave_out(lv) for lv in lv_rows],
-        documents=documents.rows(db, companies),
+        documents=documents.rows(db, people),
         tickets=[present.ticket_out(x, names) for x in tk],
         renewals=[present.renewal_out(x, names) for x in ren],
     )

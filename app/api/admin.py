@@ -23,6 +23,7 @@ from app.models import (
     UserCompanyAccess,
     VisitVisa,
 )
+from app.rules import permission_guide
 from app.rules.leave_rules import RulesConfig
 from app.services import accounts, audit, present
 from app.services import rules as rules_svc
@@ -54,6 +55,28 @@ def _companies(db: Session, ids: list[int]) -> list[Company]:
     if len(rows) != len(ids):
         raise invalid("Unknown company.", {"field": "companyIds"})
     return rows
+
+
+def _division_options(db: Session) -> list[S.DivisionOption]:
+    """The divisions written on active employees."""
+    name = func.upper(func.btrim(Employee.division))
+    rows = db.execute(
+        select(name, func.count()).where(Employee.status == "active", name != "").group_by(name).order_by(name)
+    )
+    return [S.DivisionOption(key=k, name=k.capitalize(), people=n) for k, n in rows]
+
+
+def _set_divisions(db: Session, u: User, role: Role, wanted: list[str]) -> None:
+    """S, 2026-12-23: a login can be limited to some divisions (Sanket Plastic, Paul Sign). Empty = every
+    division. The System Administrator always sees everything."""
+    new = sorted({x.strip().upper() for x in wanted if x.strip()})
+    if new and role.key == ADMIN_ROLE:
+        raise invalid("The System Administrator sees every division.", {"field": "divisions"})
+    known = {o.key for o in _division_options(db)} | set(u.divisions or [])
+    unknown = [x for x in new if x not in known]
+    if unknown:
+        raise invalid(f"No employee is in the division {', '.join(unknown)}.", {"field": "divisions"})
+    u.divisions = new
 
 
 def _active_admins(db: Session, exclude: int | None = None) -> int:
@@ -138,6 +161,13 @@ def list_users(_: Principal = Depends(require("users.manage")), db: Session = De
     return [present.user_out(u) for u in db.scalars(select(User).order_by(User.id)).unique()]
 
 
+@router.get("/users/division-options", response_model=list[S.DivisionOption])
+def division_options(
+    _: Principal = Depends(require("users.manage")), db: Session = Depends(get_db)
+) -> list[S.DivisionOption]:
+    return _division_options(db)
+
+
 @router.post("/users", response_model=S.UserOut, status_code=201)
 def create_user(
     body: S.UserIn, p: Principal = Depends(require("users.manage")), db: Session = Depends(get_db)
@@ -174,6 +204,7 @@ def create_user(
     )
     accounts.set_password(u, body.password, keep_to_send=True)  # emailed later; changed at the first sign-in
     u.companies = _companies(db, body.company_ids)
+    _set_divisions(db, u, role, body.divisions)
     if body.visit_visa_id is not None and kind != "email":
         _link_visit_visa(db, u, body.visit_visa_id)
     else:
@@ -229,6 +260,10 @@ def update_user(
         _link_employee(db, u, _role(db, u.role_id), u.employee_id)
     if "leave_approval" in changes:
         u.leave_approval = changes["leave_approval"]
+    if changes.get("divisions") is not None:
+        _set_divisions(db, u, _role(db, u.role_id), changes["divisions"])
+    elif u.divisions and _role(db, u.role_id).key == ADMIN_ROLE:
+        u.divisions = []  # made System Administrator: sees every division
     if changes.get("is_active") is not None:
         u.is_active = changes["is_active"]
         if not u.is_active:
@@ -337,7 +372,14 @@ def set_user_companies(
 
 # ---------------------------------------------------------------- roles and permissions
 def _role_out(db: Session, r: Role) -> S.RoleOut:
-    count = db.scalar(select(func.count()).select_from(User).where(User.role_id == r.id)) or 0
+    people = list(db.scalars(select(User).where(User.role_id == r.id).order_by(User.full_name, User.id)).unique())
+    keys = {x.key for x in r.permissions}
+    approves = db.scalars(
+        select(AssetCategory.name)
+        .join(AssetCategoryApprover, AssetCategoryApprover.category_id == AssetCategory.id)
+        .where(AssetCategoryApprover.role_id == r.id)
+        .order_by(AssetCategory.id)
+    )
     return S.RoleOut(
         id=r.id,
         key=r.key,
@@ -345,8 +387,21 @@ def _role_out(db: Session, r: Role) -> S.RoleOut:
         description=r.description,
         is_system=r.is_system,
         permissions=[x.key for x in r.permissions],
-        user_count=count,
+        user_count=len(people),
         asset_category_ids=[c.id for c in r.asset_categories],
+        special=permission_guide.is_special(keys),
+        people=[
+            S.RolePerson(
+                id=u.id, name=u.full_name, username=u.username, is_active=u.is_active, leave_approval=u.leave_approval
+            )
+            for u in people
+        ],
+        asset_types=[c.name for c in r.asset_categories],
+        approves_assets=list(approves),
+        how_it_works=[
+            S.RoleStep(text=t, link_label=label, link=link)
+            for t, label, link in permission_guide.how_it_works(keys, bool(r.asset_categories))
+        ],
     )
 
 
@@ -397,6 +452,20 @@ def list_permissions(
     _: Principal = Depends(require("roles.manage")), db: Session = Depends(get_db)
 ) -> list[S.PermissionOut]:
     return [S.PermissionOut.model_validate(x) for x in db.scalars(select(Permission).order_by(Permission.id))]
+
+
+@router.get("/permissions/guide", response_model=list[S.PermissionSection])
+def permissions_guide(_: Principal = Depends(require("roles.manage"))) -> list[S.PermissionSection]:
+    """The permissions in the order and words the Roles page shows them (S, 2026-12-23)."""
+    return [
+        S.PermissionSection(
+            key=s.key,
+            title=s.title,
+            about=s.about,
+            items=[S.PermissionItem(key=i.key, title=i.title, help=i.help, needs=list(i.needs)) for i in s.items],
+        )
+        for s in permission_guide.SECTIONS
+    ]
 
 
 @router.get("/roles", response_model=list[S.RoleOut])

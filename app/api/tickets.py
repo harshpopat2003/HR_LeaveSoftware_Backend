@@ -54,9 +54,9 @@ def list_tickets(
 ) -> S.Page[S.TicketOut]:
     """Every issued ticket, newest first (the frontend works out early tickets from these)."""
     stmt = select(AirTicket).join(Employee, Employee.id == AirTicket.employee_id)
-    companies = scope(p, company_id)
-    if companies is not None:
-        stmt = stmt.where(Employee.company_id.in_(companies))
+    people = scope(p, company_id)
+    if people is not None:
+        stmt = people.on(stmt)
     if employee_id is not None:
         stmt = stmt.where(AirTicket.employee_id == employee_id)
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0

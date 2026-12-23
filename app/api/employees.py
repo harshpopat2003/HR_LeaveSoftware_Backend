@@ -29,7 +29,7 @@ def list_employees(
     rows, total = svc.list_page(db, stmt, pp, sort)
     rules, t = RulesCache(db), today()
     return S.Page(
-        items=[present.employee_out(e, t, rules, present.sees_private(p)) for e in rows],
+        items=[present.employee_out(e, t, rules, present.sees_private(p), present.sees_increments(p)) for e in rows],
         total=total,
         page=pp.page,
         size=pp.size,
@@ -65,14 +65,16 @@ def create_employee(
     e = svc.create(db, p, body)
     db.commit()
     db.refresh(e)
-    return present.employee_out(e, today(), RulesCache(db), present.sees_private(p))
+    return present.employee_out(e, today(), RulesCache(db), present.sees_private(p), present.sees_increments(p))
 
 
 @router.get("/{employee_id}", response_model=S.EmployeeOut)
 def get_employee(
     employee_id: int, p: Principal = Depends(require("employees.view")), db: Session = Depends(get_db)
 ) -> S.EmployeeOut:
-    return present.employee_out(svc.get(db, p, employee_id), today(), RulesCache(db), present.sees_private(p))
+    return present.employee_out(
+        svc.get(db, p, employee_id), today(), RulesCache(db), present.sees_private(p), present.sees_increments(p)
+    )
 
 
 @router.patch("/{employee_id}", response_model=S.EmployeeOut)
@@ -84,14 +86,14 @@ def update_employee(
 ) -> S.EmployeeOut:
     e = svc.update(db, p, svc.get(db, p, employee_id), body)
     db.commit()
-    return present.employee_out(e, today(), RulesCache(db), present.sees_private(p))
+    return present.employee_out(e, today(), RulesCache(db), present.sees_private(p), present.sees_increments(p))
 
 
 @router.get("/{employee_id}/summary", response_model=S.EmployeeSummary)
 def employee_summary(
     employee_id: int, p: Principal = Depends(require("employees.view")), db: Session = Depends(get_db)
 ) -> S.EmployeeSummary:
-    return svc.summary(db, svc.get(db, p, employee_id), present.sees_private(p))
+    return svc.summary(db, svc.get(db, p, employee_id), present.sees_private(p), present.sees_increments(p))
 
 
 @router.get("/{employee_id}/balances", response_model=list[S.BalanceOut])

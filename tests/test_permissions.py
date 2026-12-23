@@ -40,6 +40,7 @@ ROLE_PERMS = {
         "leave approver",
         "data.export",
         "documents.view",
+        "documents.edit",
     },
     "hr1": {
         "dashboard.view",

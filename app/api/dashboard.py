@@ -29,7 +29,7 @@ def drill(
     p: Principal = Depends(require("dashboard.view")),
     db: Session = Depends(get_db),
 ) -> S.DrillOut:
-    return svc.drill(db, scope(p, company_id), chart, key, present.sees_private(p))
+    return svc.drill(db, scope(p, company_id), chart, key, present.sees_private(p), present.sees_increments(p))
 
 
 @router.get("/on-leave", response_model=list[S.LeaveOut])

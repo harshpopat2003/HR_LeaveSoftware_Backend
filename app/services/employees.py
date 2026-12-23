@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.clock import today
-from app.deps import PageParams, Principal, ensure_company
+from app.deps import PageParams, Principal, Scope, ensure_company, ensure_person
 from app.errors import conflict, invalid, not_found
 from app.models import (
     Accommodation,
@@ -37,20 +37,20 @@ def get(db: Session, p: Principal, employee_id: int) -> Employee:
     e = db.get(Employee, employee_id)
     if e is None:
         raise not_found("Employee")
-    ensure_company(p, e.company_id, "Employee")
+    ensure_person(p, e)
     return e
 
 
 def filtered(
-    companies: list[int] | None,
+    people: Scope | None,
     q: str | None = None,
     department_id: int | None = None,
     category: str | None = None,
     status: str | None = None,
 ) -> Select[Employee]:
     stmt = select(Employee)
-    if companies is not None:
-        stmt = stmt.where(Employee.company_id.in_(companies))
+    if people is not None:
+        stmt = people.on(stmt)
     if q:
         like = f"%{q.lower()}%"
         stmt = stmt.where(
@@ -134,8 +134,16 @@ def check_accommodation(db: Session, acc_id: int | None, room_id: int | None) ->
     return acc_id
 
 
+def check_division(p: Principal, division: str) -> None:
+    """A login limited to some divisions adds and keeps people only in those (S, 2026-12-23)."""
+    if not p.sees_division(division):
+        names = " or ".join(x.capitalize() for x in sorted(p.divisions or ()))
+        raise invalid(f"Your login works with {names} only. Choose that division.", {"field": "division"})
+
+
 def create(db: Session, p: Principal, body: S.EmployeeCreate) -> Employee:
     ensure_company(p, body.company_id, "Company")
+    check_division(p, body.division)
     _check_department(db, body.company_id, body.department_id)
     _check_emp_no(db, body.emp_no)
     _check_dates(body.joining_date, body.leaving_date, body.status)
@@ -144,8 +152,10 @@ def create(db: Session, p: Principal, body: S.EmployeeCreate) -> Employee:
     if len(types) != len(set(types)):
         raise invalid("Each document type can be given once.", {"field": "documents"})
     data = body.model_dump(exclude={"documents"})
+    if not p.can("increments.manage"):
+        data["last_increment_date"] = None
     data["accommodation_id"] = check_accommodation(db, body.accommodation_id, body.accommodation_room_id)
-    if data["leave_salary_eligible"] is None:
+    if data["leave_salary_eligible"] is None or not p.can("leave_salary.view"):
         data["leave_salary_eligible"] = R.leave_salary_by_default(body.emp_no, body.nationality, body.division)
     e = Employee(**data, created_by=p.id, updated_by=p.id)
     e.documents = [EmployeeDocument(**d.model_dump(), created_by=p.id, updated_by=p.id) for d in body.documents]
@@ -157,6 +167,11 @@ def create(db: Session, p: Principal, body: S.EmployeeCreate) -> Employee:
 
 def update(db: Session, p: Principal, e: Employee, body: S.EmployeePatch) -> Employee:
     changes = body.model_dump(exclude_unset=True)
+    # S, 2026-12-23: a login that cannot see these gets them empty, so what its form sends back must not change them
+    if not p.can("increments.manage"):
+        changes.pop("last_increment_date", None)
+    if not p.can("leave_salary.view"):
+        changes.pop("leave_salary_eligible", None)
     for k in (
         "company_id",
         "department_id",
@@ -173,6 +188,8 @@ def update(db: Session, p: Principal, e: Employee, body: S.EmployeePatch) -> Emp
     before = audit.snap(e)
     company_id = changes.get("company_id", e.company_id)
     department_id = changes.get("department_id", e.department_id)
+    if "division" in changes:
+        check_division(p, changes["division"] or "")
     if "company_id" in changes:
         ensure_company(p, company_id, "Company")
     if "company_id" in changes or "department_id" in changes:
@@ -217,7 +234,7 @@ def last_and_next_leave(b: facts.Bundle, on: date) -> tuple[R.LeaveFacts | None,
     return (past[0] if past else None), (future[0] if future else None)
 
 
-def summary(db: Session, e: Employee, private: bool = True) -> S.EmployeeSummary:
+def summary(db: Session, e: Employee, private: bool = True, increments: bool = True) -> S.EmployeeSummary:
     t = today()
     rules = RulesCache(db)
     b = facts.load(db, [e.id])[e.id]
@@ -232,7 +249,7 @@ def summary(db: Session, e: Employee, private: bool = True) -> S.EmployeeSummary
         None,
     )
     return S.EmployeeSummary(
-        employee=present.employee_out(e, t, rules, private),
+        employee=present.employee_out(e, t, rules, private, increments),
         balances=[present.balance_out(x) for x in facts.balances(e, b, t, rules)],
         ticket=present.ticket_info_out(facts.ticket(e, b, t, rules)),
         last_leave=present.leave_brief(last, R.leave_days(last.start, last.end, r)) if last else None,
@@ -241,21 +258,21 @@ def summary(db: Session, e: Employee, private: bool = True) -> S.EmployeeSummary
     )
 
 
-def search(db: Session, companies: list[int] | None, q: str, limit: int = 10) -> list[S.SearchHit]:
+def search(db: Session, people: Scope | None, q: str, limit: int = 10) -> list[S.SearchHit]:
     t = today()
     rules = RulesCache(db)
     term = q.strip().lower()
     name = func.lower(Employee.first_name + " " + Employee.last_name)
     stmt = (
-        filtered(companies, q=term)
+        filtered(people, q=term)
         .order_by((func.lower(Employee.emp_no) == term).desc(), func.similarity(name, term).desc(), Employee.emp_no)
         .limit(limit)
     )
     emps = list(db.scalars(stmt).unique())
     if not emps and len(term) >= 3:  # nothing contains the text: fall back to similar-sounding names (typos)
         sim = select(Employee).where(func.similarity(name, term) > 0.25)
-        if companies is not None:
-            sim = sim.where(Employee.company_id.in_(companies))
+        if people is not None:
+            sim = people.on(sim)
         emps = list(db.scalars(sim.order_by(func.similarity(name, term).desc()).limit(limit)).unique())
     bundles = facts.load(db, [e.id for e in emps])
     out = []

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.clock import today
-from app.deps import Principal, ensure_company
+from app.deps import Principal, Scope, ensure_person
 from app.errors import conflict, invalid, not_found
 from app.models import AirTicket, Employee
 from app.rules import leave_rules as R
@@ -22,7 +22,7 @@ def get(db: Session, p: Principal, ticket_id: int) -> tuple[AirTicket, Employee]
         raise not_found("Ticket")
     e = db.get(Employee, t.employee_id)
     assert e is not None  # noqa: S101 - foreign key guarantees it
-    ensure_company(p, e.company_id, "Ticket")
+    ensure_person(p, e, "Ticket")
     return t, e
 
 
@@ -84,17 +84,17 @@ def update(db: Session, p: Principal, t: AirTicket, e: Employee, body: S.TicketP
     return t
 
 
-def _eligible(db: Session, companies: list[int] | None) -> list[Employee]:
+def _eligible(db: Session, people: Scope | None) -> list[Employee]:
     stmt = select(Employee).where(Employee.status == "active", Employee.ticket_eligible.is_(True))
-    if companies is not None:
-        stmt = stmt.where(Employee.company_id.in_(companies))
+    if people is not None:
+        stmt = people.on(stmt)
     return list(db.scalars(stmt.order_by(Employee.emp_no)).unique())
 
 
-def due(db: Session, companies: list[int] | None, within_days: int | None = None) -> list[S.TicketDueRow]:
+def due(db: Session, people: Scope | None, within_days: int | None = None) -> list[S.TicketDueRow]:
     t = today()
     rules = RulesCache(db)
-    emps = _eligible(db, companies)
+    emps = _eligible(db, people)
     bundles = facts.load(db, [e.id for e in emps], leaves=False, adjustments=False)
     out = []
     for e in emps:
@@ -121,10 +121,10 @@ def due(db: Session, companies: list[int] | None, within_days: int | None = None
     return sorted(out, key=lambda r: (r.days_left if r.days_left is not None else 0, r.emp_no))
 
 
-def summary(db: Session, companies: list[int] | None) -> S.TicketSummary:
+def summary(db: Session, people: Scope | None) -> S.TicketSummary:
     t = today()
     rules = RulesCache(db)
-    emps = _eligible(db, companies)
+    emps = _eligible(db, people)
     bundles = facts.load(db, [e.id for e in emps], leaves=False, adjustments=False)
     due_soon = overdue = issued = early = 0
     for e in emps:

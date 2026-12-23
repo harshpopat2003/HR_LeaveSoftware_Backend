@@ -51,7 +51,7 @@ def asset_sheet(
     cat_id: int, p: Principal = Depends(require("assets.manage")), db: Session = Depends(get_db)
 ) -> S.SheetOut:
     _asset_type(p, cat_id)
-    return sheets.asset_sheet(db, cat_id)
+    return sheets.asset_sheet(db, p, cat_id)
 
 
 @router.post("/assets/{cat_id}/check", response_model=S.SheetCheckOut)
