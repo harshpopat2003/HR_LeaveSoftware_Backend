@@ -17,7 +17,7 @@ from app.db import get_db
 from app.deps import Principal, ensure_person, require
 from app.errors import conflict, invalid, not_found
 from app.models import Employee, LeaveApproval, LeaveRequest
-from app.services import audit, facts, heads, present
+from app.services import audit, facts, heads, notify, present
 from app.services import leaves as leave_svc
 from app.services.rules import RulesCache
 
@@ -182,7 +182,9 @@ def approve_team_leave(
     lv = db.get(LeaveRequest, leave_id)
     if lv is None or not heads.heads_of(me.id, lv.employee):
         raise not_found("Leave")
+    before = leave_svc.open_steps(db, lv)
     lv = leave_svc.approve(db, p, lv, body.note, "hod")
+    notify.leave_moved(db, lv, before)
     db.commit()
     return _team_leave(db, p, lv, RulesCache(db), facts.load(db, [lv.employee_id], tickets=False))
 
@@ -267,6 +269,7 @@ def record_team_leave(
         db, p.id, "approve", "leave_approval", lv.id, e.company_id,
         after={"step": "hod", "status": "approved", "note": "Recorded by the head of department"},
     )  # fmt: skip
+    notify.leave_waits(db, lv, leave_svc.open_steps(db, lv))
     db.commit()
     db.refresh(lv)
     return S.LeaveSaved(leave=present.leave_out(lv), warnings=warnings)

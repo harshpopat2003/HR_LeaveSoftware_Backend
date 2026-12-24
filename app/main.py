@@ -1,12 +1,13 @@
 """FastAPI application. Run with: uvicorn app.main:app --reload"""
 
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import __version__, errors
+from app import __version__, errors, mail_worker
 from app.api import (
     accommodation,
     activity,
@@ -54,6 +55,13 @@ def _after_request(request: Request, status: int, user_id: int | None, wrote: bo
             gen.close()
 
 
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    stop = mail_worker.start()
+    yield
+    stop.set()
+
+
 def create_app() -> FastAPI:
     s = get_settings()
     s.check_production()
@@ -63,6 +71,7 @@ def create_app() -> FastAPI:
         docs_url=f"{API_PREFIX}/docs",
         openapi_url=f"{API_PREFIX}/openapi.json",
         redoc_url=None,
+        lifespan=_lifespan,
     )
     app.add_middleware(
         CORSMiddleware,

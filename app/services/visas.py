@@ -29,6 +29,7 @@ from app.models import VISIT_ACTIVE, Asset, AssetMovement, Cancellation, Employe
 from app.rules import leave_rules as R
 from app.services import accommodation, audit, files
 from app.services import employees as emp_svc
+from app.services.rules import effective
 
 PREFIX = {"A": "SPE", "B": "SPW", "C": "SPP"}
 VISIT_PREFIX = "SPV"
@@ -91,6 +92,17 @@ def remaining_days(v: VisitVisa, today: date) -> int | None:
     return (v.visa_expiry_date - today).days if v.visa_expiry_date else None
 
 
+def notice_days(db: Session) -> int:
+    """How long before the end a visit visa needs attention: the "visit visa" days of the Leave rules page."""
+    return effective(db, None)[0].visitVisaWarnDays
+
+
+def ending_soon(v: VisitVisa, today: date, notice: int) -> bool:
+    """Ended or about to end, and not an employee yet: the weekly HR email and its link (S, 2026-12-23)."""
+    left = remaining_days(v, today)
+    return v.stage in VISIT_ACTIVE and left is not None and left <= notice
+
+
 def held_assets(db: Session, visit_id: int) -> list[Asset]:
     """The company assets a visit visa person has now (S, 2026-12-16)."""
     stmt = select(Asset).where(Asset.visit_visa_id == visit_id, Asset.status == "assigned").order_by(Asset.code)
@@ -113,6 +125,7 @@ def visit_out(v: VisitVisa, today: date) -> S.VisitVisaOut:
             last_working_day=w.get("last_working_day"), comments=w.get("comments", ""), asked_on=w.get("asked_on")
         )
     out.remaining_days = remaining_days(v, today) if v.stage in VISIT_ACTIVE else None
+    out.ending_soon = sess is not None and v.stage in VISIT_ACTIVE and ending_soon(v, today, notice_days(sess))
     if v.stage in VISIT_ACTIVE:
         out.place = accommodation.place_brief(v.accommodation, v.accommodation_room, today)
     else:

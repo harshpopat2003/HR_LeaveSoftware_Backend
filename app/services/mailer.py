@@ -35,7 +35,8 @@ def set_sender(sender: Sender | None) -> None:
     _sender = sender
 
 
-def send(to: str, mail: Email) -> None:
+def send(to: str, mail: Email, once: str = "") -> None:
+    """once: a key Resend remembers for a day, so the same email tried again is not delivered twice."""
     if _sender is not None:
         _sender(to, mail)
         return
@@ -63,6 +64,7 @@ def send(to: str, mail: Email) -> None:
             "Authorization": f"Bearer {s.resend_api_key}",
             "Content-Type": "application/json",
             "User-Agent": "hrms-backend",
+            **({"Idempotency-Key": once} if once else {}),
         },
         method="POST",
     )

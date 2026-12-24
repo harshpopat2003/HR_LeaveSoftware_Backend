@@ -1163,3 +1163,34 @@ class AppSetting(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
     updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+
+
+EMAIL_STATUSES = ("waiting", "sent", "failed", "no_address")
+
+
+class EmailQueue(Base):
+    """An email the app sends by itself (S, 2026-12-23: leave approvals, the weekly HR email). It is saved with the
+    change it is about and sent a few seconds later by app/mail_worker.py. The words are removed once it is sent;
+    the row stays as a record of who was emailed. 'no_address': nobody to send to had an email."""
+
+    __tablename__ = "email_queue"
+    __table_args__ = (
+        CheckConstraint(_in("status", EMAIL_STATUSES), name="ck_email_queue_status"),
+        Index("ix_email_queue_leave", "leave_id"),
+        Index("ix_email_queue_waiting", "next_try_at", postgresql_where=text("status = 'waiting'")),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    to_address: Mapped[str] = mapped_column(String(200), nullable=False)
+    subject: Mapped[str] = mapped_column(String(300), nullable=False)
+    html: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    text: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)  # leave_step | leave_approved | weekly
+    once_key: Mapped[str | None] = mapped_column(String(80), unique=True)  # the same key is never sent twice
+    leave_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("leave_requests.id", ondelete="CASCADE"))
+    step: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="waiting")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    last_error: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    next_try_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

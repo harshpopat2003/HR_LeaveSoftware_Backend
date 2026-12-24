@@ -13,6 +13,7 @@ from app.config import get_settings
 # Point the app at the test database before anything creates the engine.
 _test_url = os.environ.get("TEST_DATABASE_URL") or get_settings().test_database_url
 os.environ["DATABASE_URL"] = _test_url
+os.environ["SEND_AUTOMATIC_EMAILS"] = "false"  # tests send them themselves (test_automatic_emails.py)
 get_settings.cache_clear()
 assert "test" in _test_url.rsplit("/", 1)[-1], "Refusing to run tests on a database whose name does not contain 'test'."
 

@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     resend_api_key: str = ""
     email_from: str = "HRMS Sabin <hrms@example.com>"
     email_reply_to: str = ""
+    # leave approval emails and the weekly HR email are sent by the app itself (app/mail_worker.py); false stops them
+    send_automatic_emails: bool = True
     # the address people open the app at, used in emails, e.g. https://hrms.sabinplastic.com
     app_url: str = "http://localhost:5173"
 

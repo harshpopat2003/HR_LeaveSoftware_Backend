@@ -1392,6 +1392,7 @@ class VisitVisaOut(Camel):
     employee_ref: str | None = None
     joining_form: JoiningForm | None = None
     remaining_days: int | None = None
+    ending_soon: bool = False  # on the weekly HR email: ended, or ending within the visit visa days of the rules
     accommodation_id: int | None = None
     accommodation_room_id: int | None = None
     place: "AccommodationBrief | None" = None  # where the person stays (open visas)

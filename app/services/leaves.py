@@ -313,6 +313,10 @@ def updatable_parts(p: Principal, lv: LeaveRequest) -> list[str]:
 
 def _steps(db: Session, p: Principal, lv: LeaveRequest, step: str | None) -> list[str]:
     """The approval steps this login signs now: the one asked for, or every step it can sign."""
+    # one approval at a time: HR and Finance signing in the same second must each see the other's, so that the
+    # leave moves on to the Manager
+    db.execute(select(LeaveRequest.id).where(LeaveRequest.id == lv.id).with_for_update())
+    db.refresh(lv, ["status", "approvals"])
     if lv.status != "pending":
         raise conflict(f"This leave is already {lv.status}.")
     labels = dict(R.APPROVAL_STEPS)

@@ -11,7 +11,7 @@ from app.db import get_db
 from app.deps import PageParams, Principal, current_principal, paging, require, require_leave_approver, scope
 from app.errors import conflict, not_found
 from app.models import LeaveAdjustment, LeaveRequest, LeaveType
-from app.services import audit, employees, facts, present
+from app.services import audit, employees, facts, notify, present
 from app.services import leaves as svc
 from app.services.rules import RulesCache
 
@@ -141,6 +141,7 @@ def create_leave(
 ) -> S.LeaveSaved:
     e = employees.get(db, p, body.employee_id)
     lv, warnings = svc.create(db, p, e, body)
+    notify.leave_waits(db, lv, svc.open_steps(db, lv))
     db.commit()
     db.refresh(lv)
     return S.LeaveSaved(leave=_out(p, lv), warnings=warnings)
@@ -157,7 +158,11 @@ def get_leave(
 def update_leave(
     leave_id: int, body: S.LeavePatch, p: Principal = Depends(require("leaves.edit")), db: Session = Depends(get_db)
 ) -> S.LeaveSaved:
-    lv, warnings = svc.update(db, p, svc.get(db, p, leave_id), body)
+    lv = svc.get(db, p, leave_id)
+    was = (lv.leave_type_id, lv.start_date, lv.end_date)
+    lv, warnings = svc.update(db, p, lv, body)
+    if lv.status == "pending" and was != (lv.leave_type_id, lv.start_date, lv.end_date):
+        notify.leave_waits(db, lv, svc.open_steps(db, lv), changed=True)  # everyone approves again
     db.commit()
     return S.LeaveSaved(leave=_out(p, lv), warnings=warnings)
 
@@ -182,7 +187,10 @@ def approve_leave(
     db: Session = Depends(get_db),
 ) -> S.LeaveOut:
     """Signs the Manager, HR or Finance approval (body.step), or every open step this login can sign."""
-    lv = svc.approve(db, p, svc.get(db, p, leave_id), body.note if body else "", body.step if body else None, body)
+    lv = svc.get(db, p, leave_id)
+    before = svc.open_steps(db, lv)
+    lv = svc.approve(db, p, lv, body.note if body else "", body.step if body else None, body)
+    notify.leave_moved(db, lv, before)
     db.commit()
     return _out(p, lv)
 

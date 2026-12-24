@@ -15,7 +15,7 @@ from app.deps import Principal, require
 from app.errors import conflict, invalid, not_found
 from app.models import Asset, AssetCategory, AssetMovement, Employee, LeaveRequest
 from app.rules import leave_rules as R
-from app.services import asset_files, audit, present, refs
+from app.services import asset_files, audit, notify, present, refs
 from app.services import employees as emp_svc
 from app.services import leaves as leave_svc
 from app.services.rules import RulesCache, for_company
@@ -223,6 +223,7 @@ def apply_for_leave(
         raise invalid(notice, {"field": "startDate"})
     leave_svc.check_cover(db, e, body.alternate_employee_id, body.alternate_visit_visa_id)
     lv, warnings = leave_svc.create(db, p, e, _as_leave(e, body))
+    notify.leave_waits(db, lv, leave_svc.open_steps(db, lv))
     db.commit()
     db.refresh(lv)
     return S.LeaveSaved(leave=present.leave_out(lv), warnings=warnings)
