@@ -234,22 +234,18 @@ def weekly_email(db: Session, u: User) -> T.Email | None:
     return T.weekly_expiry(_day(today()), sections, s.app_url, s.email_reply_to)
 
 
-def weekly_due(now: datetime | None = None, first: bool = False) -> date | None:
-    """The Monday whose email should go out now, or None. Monday from 8 AM, up to the end of Tuesday. The very first
-    one does not wait: it goes out for the week that has started (S, 2026-12-24)."""
+def weekly_due(now: datetime | None = None) -> date | None:
+    """The Monday whose email should go out now, or None. Monday from 8 AM, up to the end of Tuesday."""
     local = (now or now_utc()).astimezone(ZoneInfo(get_settings().timezone))
     since = (local.weekday() - WEEKLY_WEEKDAY) % 7
-    if since == 0 and local.hour < WEEKLY_HOUR:
-        return None
-    if since > WEEKLY_UNTIL and not first:
+    if since > WEEKLY_UNTIL or (since == 0 and local.hour < WEEKLY_HOUR):
         return None
     return local.date() - timedelta(days=since)
 
 
 def queue_weekly(db: Session, now: datetime | None = None) -> int:
     """Saves this week's email for everyone in HR who has not got it yet."""
-    first = not db.scalar(select(exists().where(EmailQueue.kind == "weekly")))
-    monday = weekly_due(now, first)
+    monday = weekly_due(now)
     if monday is None:
         return 0
     got = select(EmailQueue.once_key).where(EmailQueue.once_key.like(f"weekly:{monday}:%"))

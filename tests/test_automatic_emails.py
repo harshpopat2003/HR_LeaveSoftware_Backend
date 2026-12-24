@@ -276,14 +276,3 @@ def test_approver_sees_who_has_approved(client: TestClient, db: Session, people,
     m = db.scalar(select(EmailQueue).where(EmailQueue.step == "manager"))
     assert m is not None and "- HR: Approved" in m.text and "- Manager: Waiting for you" in m.text
     assert "Head of department" not in m.text and "(1 day)" in m.text
-
-
-def test_the_first_weekly_email_does_not_wait_for_monday(client: TestClient, db: Session, people) -> None:
-    """S, 2026-12-24: the first list goes out when it goes live, whatever the day; after that only on Mondays."""
-    db.add(VisitVisa(code="SPV970", full_name="Person", visa_expiry_date=clock.today() + timedelta(days=30)))
-    db.flush()
-    assert notify.weekly_due(MONDAY_8 - timedelta(minutes=1), first=True) is None  # due a minute later
-    thursday = MONDAY_8 - timedelta(days=4, hours=-2)
-    assert notify.queue_weekly(db, thursday) == 1
-    assert notify.queue_weekly(db, thursday) == 0 and notify.queue_weekly(db, thursday + timedelta(days=2)) == 0
-    assert notify.queue_weekly(db, MONDAY_8) == 1 and notify.queue_weekly(db, MONDAY_8 + timedelta(days=3)) == 0
