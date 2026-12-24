@@ -57,10 +57,12 @@ def test_starter_types_follow_the_hr_folder(client: TestClient, as_hr: dict[str,
     types = client.get("/api/v1/file-types", headers=as_hr).json()
     emp = [t["name"] for t in types if t["forEmployee"]]
     visit = [t["name"] for t in types if t["forVisitVisa"]]
-    assert len(emp) == 14 and len(visit) == 8
+    assert len(emp) == 17 and len(visit) == 10
     assert "Visit visa or cancelled visa copy" in visit and "Visit visa or cancelled visa copy" not in emp
     optional = {t["name"] for t in types if not t["required"]}
-    assert optional == {"Certificate", "Driving licence", "Family", "Others"}
+    assert optional == {
+        "Certificate", "Driving licence", "Family", "Others", "Passport Cover", "Passport Back", "Emirates ID Back",
+    }  # fmt: skip
 
 
 def test_upload_versions_and_naming(client: TestClient, as_hr: dict[str, str], emp, db: Session) -> None:  # type: ignore[no-untyped-def]
@@ -113,7 +115,7 @@ def test_upload_versions_and_naming(client: TestClient, as_hr: dict[str, str], e
     p = next(t for t in folder["types"] if t["type"]["code"] == "PASSPORT")
     assert [f["id"] for f in p["files"]] == [second["id"]]
     assert p["older"][0]["displayName"] == "SPE156_PASSPORT_K111_EXP-2027-01-31_RENEWED-2026-11-27.pdf"
-    assert "Passport copy" not in folder["missing"] and folder["required"] == 10
+    assert "Passport Front" not in folder["missing"] and folder["required"] == 10
     # the passport record behind the expiry reminders follows the newest copy
     doc = db.scalar(
         select(EmployeeDocument).where(EmployeeDocument.employee_id == e.id, EmployeeDocument.doc_type == "passport")
@@ -311,7 +313,7 @@ def test_folders_list_and_visit_visa_files_move_on_make_employee(
     upload(client, as_hr, f"visit-visas/{v['id']}", noc)
     folders = client.get("/api/v1/files/folders", params={"kind": "visit_visa"}, headers=as_hr).json()
     row = next(x for x in folders["items"] if x["id"] == v["id"])
-    assert row["uploaded"] == 1 and row["required"] == 6 and "Passport copy" in row["missing"]
+    assert row["uploaded"] == 1 and row["required"] == 6 and "Passport Front" in row["missing"]
     to_evisa(client, as_hr, db, v["id"])
     cid = company_id(db, "SPL")
     dept = client.get("/api/v1/departments", params={"company_id": cid}, headers=as_hr).json()[0]
@@ -356,3 +358,50 @@ def test_renewal_from_passports_page_with_first_copy(
     db.refresh(doc)
     assert doc.expiry_date.isoformat() == new
     assert db.scalar(select(DocumentRenewal).where(DocumentRenewal.employee_document_id == doc.id)) is not None
+
+
+def test_passport_and_emirates_id_have_a_type_for_each_side(
+    client: TestClient,
+    as_hr: dict[str, str],
+    emp,  # type: ignore[no-untyped-def]
+) -> None:
+    """S, 2026-12-24: Passport Front, Cover and Back; Emirates ID Front and Back. Only the front has the number and
+    expiry, and only the front counts as missing."""
+    from tests.test_visas import _visit
+
+    e = emp("SPE157")
+    path = f"employees/{e.id}"
+    types = client.get(f"/api/v1/{path}/files", headers=as_hr).json()["types"]
+    names = [t["type"]["name"] for t in types]
+    at = names.index("Passport Front")
+    assert names[at : at + 3] == ["Passport Front", "Passport Cover", "Passport Back"]
+    at = names.index("Emirates ID Front")
+    assert names[at : at + 2] == ["Emirates ID Front", "Emirates ID Back"]
+    assert "Passport copy" not in names and "Emirates ID" not in names
+    by_code = {t["type"]["code"]: t for t in types}
+    for code in ("PASSPORT-COVER", "PASSPORT-BACK", "EID-BACK"):
+        t = by_code[code]
+        assert not t["missing"] and not t["type"]["multiple"] and not t["type"]["hasExpiry"]
+        r = upload(client, as_hr, path, t["type"]["id"])
+        assert r.status_code == 200, r.text
+        assert r.json()["displayName"] == f"SPE157_{code}_2026-11-27.pdf"
+    # one file each: a second one is a new version, not another file
+    again = client.post(
+        f"/api/v1/{path}/files",
+        json={"fileTypeId": by_code["EID-BACK"]["type"]["id"], "contentType": "application/pdf", "size": 10},
+        headers=as_hr,
+    )
+    assert again.status_code == 422
+    # several files stay side by side
+    for _ in range(2):
+        assert upload(client, as_hr, path, by_code["FAMILY"]["type"]["id"]).status_code == 200
+    family = next(
+        t for t in client.get(f"/api/v1/{path}/files", headers=as_hr).json()["types"] if t["type"]["code"] == "FAMILY"
+    )
+    assert family["type"]["multiple"] and len(family["files"]) == 2
+    # a visit visa person has the passport sides, not the Emirates ID
+    v = _visit(client, as_hr)
+    codes = [
+        t["type"]["code"] for t in client.get(f"/api/v1/visit-visas/{v['id']}/files", headers=as_hr).json()["types"]
+    ]
+    assert {"PASSPORT", "PASSPORT-COVER", "PASSPORT-BACK"} <= set(codes) and "EID-BACK" not in codes

@@ -139,6 +139,8 @@ def pattern_for(patterns: dict[str, str], has_expiry: bool) -> str:
 
 # S's HR folder list (2026-12-12). code, name, employee folder, visit visa folder, required, several files,
 # number, expiry, private, linked passport/ID record. "If available", Family and Others are optional.
+# Loaded by migration 0034. Migration 0065 then makes the passport a front, cover and back, and the Emirates ID a
+# front and back (S, 2026-12-24); later changes belong on the Document types page.
 STARTER_TYPES: list[tuple[str, str, bool, bool, bool, bool, bool, bool, bool, str | None]] = [
     ("NOC", "NOC for passport", True, True, True, False, False, False, False, None),
     ("PASSPORT", "Passport copy", True, True, True, False, True, True, False, "passport"),

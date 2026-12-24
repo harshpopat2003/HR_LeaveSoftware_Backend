@@ -1112,7 +1112,7 @@ FILE_REASONS = ("new", "renewal", "correction")
 
 
 class FileType(Tracked, Base):
-    """A document kept in a person's folder (Passport copy, Photo, ...). for_employee / for_visit_visa say which
+    """A document kept in a person's folder (Passport Front, Photo, ...). for_employee / for_visit_visa say which
     folder lists it; 'required' ones count as missing until uploaded; 'multiple' types hold several files
     (certificates, family) instead of one current file with older versions. linked_doc copies the number and
     expiry into the passport / ID record that drives the expiry reminders."""
