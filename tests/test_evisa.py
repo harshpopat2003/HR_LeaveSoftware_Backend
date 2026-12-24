@@ -113,7 +113,7 @@ def test_documents_then_employee(
     assert r.status_code == 409 and "Labour card copy" in r.text and "Passport" not in r.text
     # the folder takes the visa now, but not without its number or expiry date
     folder = client.get(f"{API}/{path}/files", headers=as_hr).json()
-    assert folder["numberNeeded"] and folder["required"] == 10 and "E-Visa, SPW034" in folder["subtitle"]
+    assert folder["numberNeeded"] and folder["required"] == 13 and "E-Visa, SPW034" in folder["subtitle"]
     body = {"fileTypeId": ids["VISA"], "fileName": "a.pdf", "contentType": "application/pdf", "size": 9}
     for extra in ({"expiryDate": "2028-11-01"}, {"docNumber": "201/1"}):
         assert client.post(f"{API}/{path}/files", json=body | extra, headers=as_hr).status_code == 422
@@ -122,7 +122,7 @@ def test_documents_then_employee(
     out = client.get(f"{V}/{v['id']}", headers=as_hr).json()
     assert out["ready"] is True
     rows = client.get(f"{API}/files/folders", params={"kind": "visit_visa"}, headers=as_hr).json()["items"]
-    assert [(x["uploaded"], x["required"]) for x in rows if x["id"] == v["id"]] == [(5, 10)]
+    assert [(x["uploaded"], x["required"]) for x in rows if x["id"] == v["id"]] == [(5, 13)]
     r = client.post(f"{V}/{v['id']}/convert", json=emp, headers=as_hr)
     assert r.status_code == 201, r.text
     # now on the Employees page, with the numbers and expiry dates of the uploaded documents
