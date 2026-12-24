@@ -80,7 +80,7 @@ def test_no_head_hr_and_finance_then_manager_then_employee(
 def test_head_of_department_first(client: TestClient, db: Session, people, as_hr, headers_for) -> None:
     head, member = _free_employees(db, 2)
     hh = headers_for(_make_head(db, head))
-    head.email, member.head_id = "head@sabin.test", head.id  # the address on the employee's own record is used
+    head.email, member.heads = "head@sabin.test", [head]  # the address on the employee's own record is used
     db.flush()
     lv = _leave(client, as_hr, member, _days(60), _days(61))
     assert _queued(db) == [("leave_step", "hod", "head@sabin.test")]
@@ -93,29 +93,73 @@ def test_head_of_department_first(client: TestClient, db: Session, people, as_hr
     assert [x[1] for x in _queued(db)] == ["hr", "finance"]
 
 
-def test_head_goes_on_leave_after_being_asked(client: TestClient, db: Session, people, as_hr) -> None:
+def _away_today(db: Session, e: Employee) -> None:
+    annual = db.scalar(select(LeaveType.id).where(LeaveType.code == "annual"))
+    t = clock.today()
+    db.add(LeaveRequest(employee_id=e.id, leave_type_id=annual, start_date=t, end_date=t, days=1, status="approved"))
+    db.flush()
+
+
+def test_head_after_being_asked(client: TestClient, db: Session, people, as_hr) -> None:
+    """Going on leave later changes nothing (S, 2026-12-24); taken off the employee, HR and Finance are told."""
     head, member = _free_employees(db, 2)
     _make_head(db, head)
-    member.head_id = head.id
+    member.heads = [head]
     db.flush()
     lv = _leave(client, as_hr, member, _days(60), _days(61))
     assert _queued(db) == [("leave_step", "hod", "")]  # no email anywhere: kept as a record
-    notify.head_went_away(db)
+    _away_today(db, head)
+    notify.heads_no_longer_asked(db)
     assert _queued(db) == []
-    annual = db.scalar(select(LeaveType.id).where(LeaveType.code == "annual"))
-    db.add(
-        LeaveRequest(
-            employee_id=head.id, leave_type_id=annual, start_date=clock.today(), end_date=clock.today(), days=1,
-            status="approved",
-        )
-    )  # fmt: skip
+    member.heads = []
     db.flush()
-    notify.head_went_away(db)
+    notify.heads_no_longer_asked(db)
     texts = [m.text for m in db.scalars(select(EmailQueue).where(EmailQueue.leave_id == lv["id"])) if m.text]
-    assert len(texts) == 2 and all("head of department is on leave" in t for t in texts)
-    assert [x[1] for x in _queued(db)] == ["hr", "finance"]
-    notify.head_went_away(db)
+    assert len(texts) == 2 and [x[1] for x in _queued(db)] == ["hr", "finance"]
+    notify.heads_no_longer_asked(db)
     assert _queued(db) == []  # told once
+
+
+def test_several_heads_are_each_asked(client: TestClient, db: Session, people, as_hr, headers_for) -> None:
+    a, b, away, member = _free_employees(db, 4)
+    ha, hb = headers_for(_make_head(db, a)), headers_for(_make_head(db, b))
+    _make_head(db, away)
+    a.email, b.email, away.email = "a@sabin.test", "b@sabin.test", "away@sabin.test"
+    member.heads = [a, b, away]
+    _away_today(db, away)
+    lv = _leave(client, as_hr, member, _days(60), _days(61))
+    mails = list(db.scalars(select(EmailQueue).where(EmailQueue.leave_id == lv["id"]).order_by(EmailQueue.id)))
+    assert [m.to_address for m in mails] == ["a@sabin.test", "b@sabin.test"]  # not the one on leave
+    for m in mails:
+        assert m.text.count("Waiting for you") == 1 and m.text.count("On leave, passed over") == 1
+        assert "one of their heads of department" in m.text
+    _queued(db)
+    assert client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={}, headers=ha).status_code == 200
+    assert _queued(db) == []  # the other head was told already, HR and Finance wait
+    assert client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={}, headers=hb).status_code == 200
+    m = db.scalar(select(EmailQueue).order_by(EmailQueue.id.desc()))
+    assert m is not None and "The heads of department have approved." in m.text
+    assert [x[1] for x in _queued(db)] == ["hr", "finance"]
+    # recorded by one head: the other one is asked
+    body = {"employeeId": member.id, "leaveType": "annual", "startDate": _days(80), "endDate": _days(81)}
+    r = client.post(f"{API}/self/team/leaves", json=body | {"contactHome": "+91 1"}, headers=ha)
+    assert r.status_code == 201, r.text
+    assert _queued(db) == [("leave_step", "hod", "b@sabin.test")]
+
+
+def test_head_added_while_a_leave_waits(client: TestClient, db: Session, people, as_hr) -> None:
+    head, member = _free_employees(db, 2)
+    _make_head(db, head)
+    head.email = "late@sabin.test"
+    lv = _leave(client, as_hr, member, _days(60), _days(61))
+    _queued(db)
+    url = f"{API}/heads/{head.id}/team"
+    assert client.put(url, json={"employeeIds": [member.id]}, headers=as_hr).status_code == 200
+    assert _queued(db) == [("leave_step", "hod", "late@sabin.test")]
+    assert client.put(url, json={"employeeIds": [member.id]}, headers=as_hr).status_code == 200
+    assert _queued(db) == []  # told once
+    r = client.post(f"{API}/leaves/{lv['id']}/approve", json={"step": "hr", **HR_OK}, headers=as_hr)
+    assert r.status_code == 409
 
 
 def test_changed_dates_and_rejection(client: TestClient, db: Session, people, as_hr, as_finance) -> None:
@@ -158,6 +202,39 @@ def test_manager_of_the_division(client: TestClient, db: Session, people, as_hr,
     plastic.email = None
     db.flush()
     assert last(a, 70) == ["manager@sabin.test"]
+
+
+def test_owner_approves_without_emails(
+    client: TestClient, db: Session, people, as_hr, as_finance, as_manager, as_admin
+) -> None:
+    """S, 2026-12-24: the owners approve in the app and are not emailed. It is set per login on the Users page."""
+    (e, f) = _free_employees(db, 2)
+    owner = people["manager"]
+    url = f"{API}/users/{owner.id}"
+    assert client.get(url, headers=as_admin).json()["leaveEmails"] is True
+    r = client.patch(url, json={"leaveEmails": False}, headers=as_admin)
+    assert r.status_code == 200 and r.json()["leaveEmails"] is False
+    assert client.patch(url, json={"fullName": "Owner"}, headers=as_admin).json()["leaveEmails"] is False
+
+    def ready(who: Employee) -> dict:
+        lv = _leave(client, as_hr, who, _days(60), _days(61))
+        _approve(client, as_hr, lv, "hr", **HR_OK)
+        _approve(client, as_finance, lv, "finance", **FIN_OK)
+        return lv
+
+    lv = ready(e)
+    assert [to for _, step, to in _queued(db) if step == "manager"] == [""]  # on record, sent to nobody
+    assert _approve(client, as_manager, lv, "manager")["status"] == "approved"  # still approves in the app
+    _queued(db)
+    # another manager who sees every division still gets it
+    other = User(
+        username="gm@sabin.test", email="gm@sabin.test", full_name="GM", password_hash="x", role_id=owner.role_id,
+        leave_approval="manager",
+    )  # fmt: skip
+    db.add(other)
+    db.flush()
+    ready(f)
+    assert [to for _, step, to in _queued(db) if step == "manager"] == ["gm@sabin.test"]
 
 
 def test_queue_sends_retries_and_gives_up(db: Session, sent) -> None:

@@ -178,7 +178,7 @@ def test_seed_head_login_and_team(db: Session) -> None:
     u = db.scalar(select(User).where(User.username == out["username"]))
     assert u is not None and u.role.key == "head_of_department" and u.employee_id == head.id
     db.refresh(member)
-    assert member.head_id == head.id
+    assert member.heads == [head]
     assert seed_head(db, head.emp_no, (member.emp_no,))["password"] is None  # once
 
 
@@ -197,3 +197,131 @@ def test_branch_head_in_ksa_then_uae_departments(client: TestClient, db: Session
     assert [x["step"] for x in lv["approvals"]] == ["hod", "hr", "finance", "manager"]
     ok = client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={}, headers=hh)
     assert ok.status_code == 200 and ok.json()["approvals"][0]["status"] == "approved"
+
+
+def _away(db: Session, e: Employee, first: int, last: int) -> None:
+    annual = db.scalar(select(LeaveType.id).where(LeaveType.code == "annual"))
+    t = clock.today()
+    db.add(
+        LeaveRequest(
+            employee_id=e.id, leave_type_id=annual, start_date=t + timedelta(days=first),
+            end_date=t + timedelta(days=last), days=last - first + 1, status="approved",
+        )
+    )  # fmt: skip
+    db.flush()
+
+
+def _in(days: int) -> str:
+    return (clock.today() + timedelta(days=days)).isoformat()
+
+
+def _hods(lv: dict) -> dict[str, str]:
+    return {x["person"]: x["status"] for x in lv["approvals"] if x["step"] == "hod"}
+
+
+def test_every_head_approves_before_hr(client: TestClient, db: Session, as_hr, headers_for) -> None:  # type: ignore[no-untyped-def]
+    """S, 2026-12-24: with two, three or more heads, all of them approve; then HR and Finance, then the Manager."""
+    a, b, c, member = _free_employees(db, 4)
+    heads = [(h, headers_for(_make_head(db, h))) for h in (a, b, c)]
+    for h, _ in heads:
+        r = client.put(f"{API}/heads/{h.id}/team", json={"employeeIds": [member.id]}, headers=as_hr)
+        assert r.status_code == 200
+    db.expire_all()
+    assert {h.id for h in member.heads} == {a.id, b.id, c.id}  # adding one keeps the others
+    lv = _leave(client, as_hr, member, _in(30), _in(34))
+    assert _hods(lv) == {h.full_name: "waiting" for h in (a, b, c)}
+    url = f"{API}/leaves/{lv['id']}"
+    for n, (h, hh) in enumerate(heads):
+        early = client.post(f"{url}/approve", json={"step": "hr", **HR_OK}, headers=as_hr)
+        assert early.status_code == 409 and "Head of department" in early.json()["error"]["message"]
+        assert [x["id"] for x in client.get(f"{API}/self/team", headers=hh).json()["waiting"]] == [lv["id"]]
+        r = client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={}, headers=hh)
+        assert r.status_code == 200, r.text
+        assert list(_hods(r.json()).values()).count("approved") == n + 1 and _hods(r.json())[h.full_name] == "approved"
+        assert client.get(f"{API}/self/team", headers=hh).json()["waiting"] == []
+        assert client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={}, headers=hh).status_code == 409
+    assert client.post(f"{url}/approve", json={"step": "hr", **HR_OK}, headers=as_hr).status_code == 200
+    # HR has decided: a change of heads no longer takes the leave back to them
+    client.put(f"{API}/heads/{a.id}/team", json={"employeeIds": []}, headers=as_hr)
+    client.put(f"{API}/heads/{a.id}/team", json={"employeeIds": [member.id]}, headers=as_hr)
+    r = client.post(f"{url}/approve", json={"step": "finance", **FIN_OK}, headers=headers_for("finance1"))
+    assert r.status_code == 200
+    done = client.post(f"{url}/approve", json={"step": "manager"}, headers=headers_for("manager")).json()
+    assert done["status"] == "approved" and list(_hods(done).values()) == ["approved"] * 3
+
+
+def test_one_head_rejects(client: TestClient, db: Session, as_hr, headers_for) -> None:  # type: ignore[no-untyped-def]
+    a, b, member = _free_employees(db, 3)
+    ha, hb = headers_for(_make_head(db, a)), headers_for(_make_head(db, b))
+    member.heads = [a, b]
+    db.flush()
+    lv = _leave(client, as_hr, member, _in(30), _in(34))
+    assert client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={}, headers=ha).status_code == 200
+    r = client.post(f"{API}/self/team/leaves/{lv['id']}/reject", json={"note": "Busy week"}, headers=hb)
+    assert r.status_code == 200 and r.json()["status"] == "rejected"
+
+
+def test_head_records_and_the_other_head_approves(client: TestClient, db: Session, as_hr, headers_for) -> None:  # type: ignore[no-untyped-def]
+    a, b, member = _free_employees(db, 3)
+    ha, hb = headers_for(_make_head(db, a)), headers_for(_make_head(db, b))
+    member.heads = [a, b]
+    db.flush()
+    body = {
+        "employeeId": member.id, "leaveType": "annual", "startDate": _in(20), "endDate": _in(22), "contactHome": "1",
+    }  # fmt: skip
+    r = client.post(f"{API}/self/team/leaves", json=body, headers=ha)
+    assert r.status_code == 201, r.text
+    lv = r.json()["leave"]
+    assert _hods(lv) == {a.full_name: "approved", b.full_name: "waiting"}
+    url = f"{API}/leaves/{lv['id']}/approve"
+    assert client.post(url, json={"step": "hr", **HR_OK}, headers=as_hr).status_code == 409
+    assert client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={}, headers=hb).status_code == 200
+    assert client.post(url, json={"step": "hr", **HR_OK}, headers=as_hr).status_code == 200
+    # the other head is on leave that day: straight to HR. A head who is on leave can still record one
+    _away(db, b, -1, 1)
+    lv = client.post(f"{API}/self/team/leaves", json=body | {"startDate": _in(40), "endDate": _in(41)}, headers=ha)
+    assert _hods(lv.json()["leave"]) == {a.full_name: "approved", b.full_name: "skipped"}
+    lv = client.post(f"{API}/self/team/leaves", json=body | {"startDate": _in(50), "endDate": _in(51)}, headers=hb)
+    assert _hods(lv.json()["leave"]) == {a.full_name: "waiting", b.full_name: "approved"}
+
+
+def test_head_on_leave_is_looked_at_on_the_day_of_the_request(  # type: ignore[no-untyped-def]
+    client: TestClient, db: Session, as_hr, headers_for
+) -> None:
+    a, b, member = _free_employees(db, 3)
+    ha, hb = headers_for(_make_head(db, a)), headers_for(_make_head(db, b))
+    member.heads = [a, b]
+    _away(db, a, -2, 3)  # away today
+    _away(db, b, 5, 60)  # away on the days of the leave, but not today
+    lv = _leave(client, as_hr, member, _in(30), _in(31))
+    assert _hods(lv) == {a.full_name: "skipped", b.full_name: "waiting"}
+    assert client.get(f"{API}/self/team", headers=ha).json()["waiting"] == []
+    # later a is back and b is on leave: nothing changes for this request
+    for x in db.scalars(select(LeaveRequest).where(LeaveRequest.employee_id.in_([a.id, b.id]))):
+        x.status = "cancelled"
+    _away(db, b, -1, 1)
+    lv = client.get(f"{API}/leaves/{lv['id']}", headers=as_hr).json()
+    assert _hods(lv) == {a.full_name: "skipped", b.full_name: "waiting"}
+    # new dates are a new request: looked at again on the day of the change
+    r = client.patch(f"{API}/leaves/{lv['id']}", json={"endDate": _in(33)}, headers=as_hr)
+    assert r.status_code == 200, r.text
+    assert _hods(r.json()["leave"]) == {a.full_name: "waiting", b.full_name: "skipped"}
+    assert client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={}, headers=hb).status_code == 409
+
+
+def test_administrator_and_a_switched_off_login(client: TestClient, db: Session, as_hr, as_admin, headers_for) -> None:  # type: ignore[no-untyped-def]
+    a, b, member = _free_employees(db, 3)
+    name = _make_head(db, a)
+    _make_head(db, b)
+    member.heads = [a, b]
+    db.flush()
+    lv = _leave(client, as_hr, member, _in(30), _in(31))
+    r = client.post(f"{API}/leaves/{lv['id']}/approve", json={"step": "hod"}, headers=as_admin)  # for both heads
+    assert r.status_code == 200 and list(_hods(r.json()).values()) == ["approved", "approved"]
+    assert r.json()["status"] == "pending"
+    u = db.scalar(select(User).where(User.username == name))
+    assert u is not None
+    u.is_active = False
+    db.flush()
+    lv = _leave(client, as_hr, member, _in(40), _in(41))
+    assert _hods(lv) == {b.full_name: "waiting"}  # a head who cannot sign in is not waited for

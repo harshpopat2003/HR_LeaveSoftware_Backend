@@ -109,7 +109,9 @@ def test_assets_and_hand_overs(client: TestClient, db: Session, two, as_manager,
     assert {"LAP-900", "LAP-902"} <= codes and "LAP-901" not in codes
     assert client.get(f"{API}/assets/{b.id}", headers=as_manager).status_code == GONE
     assert client.get(f"{API}/assets/{b.id}", headers=as_admin).status_code == 200
-    seen = {x["id"] for x in client.get(f"{API}/asset-requests", headers=as_manager).json()}
+    waiting = client.get(f"{API}/asset-requests", headers=as_manager).json()
+    seen = {x["id"] for x in waiting}
+    assert {x["division"] for x in waiting} == {"PLASTIC"}  # shown on the Approvals page (S, 2026-12-24)
     assert asks[0].id in seen and asks[1].id not in seen
     url = f"{API}/asset-requests"
     assert client.post(f"{url}/{asks[1].id}/approve", json={"note": ""}, headers=as_manager).status_code == GONE
@@ -168,7 +170,7 @@ def test_heads_keep_people_the_login_does_not_see(
     head = db.scalar(select(Employee).where(Employee.id.not_in([mine.id, other.id]), Employee.status == "active"))
     assert head is not None
     head.division = "PLASTIC"
-    mine.head_id = other.head_id = head.id
+    mine.heads, other.heads = [head], [head]
     db.flush()
     from app.services import heads
 
@@ -182,4 +184,4 @@ def test_heads_keep_people_the_login_does_not_see(
     r = client.put(f"{API}/heads/{head.id}/team", json={"employeeIds": []}, headers=as_manager)
     assert r.status_code == 200, r.text
     db.expire_all()
-    assert mine.head_id is None and other.head_id == head.id
+    assert mine.heads == [] and other.heads == [head]

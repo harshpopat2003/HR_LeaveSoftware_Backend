@@ -128,6 +128,7 @@ def create(db: Session, p: Principal, e: Employee, body: S.LeaveIn) -> tuple[Lea
     )
     db.add(lv)
     _flush_or_overlap(db)
+    heads.pass_over_away(db, lv)
     sync_ticket(db, p, lv)
     audit.record(db, p.id, "create", "leave_request", lv.id, e.company_id, after=audit.snap(lv))
     return lv, v.warnings
@@ -221,7 +222,8 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
     v = validate(db, lv.employee, lt.code, start, end, exclude_id=lv.id)
     if not v.ok:
         raise invalid(" ".join(v.errors), {"errors": v.errors})
-    if lv.status == "pending" and (lt.id, start, end) != (lv.leave_type_id, lv.start_date, lv.end_date):
+    asked_again = lv.status == "pending" and (lt.id, start, end) != (lv.leave_type_id, lv.start_date, lv.end_date)
+    if asked_again:
         lv.approvals.clear()  # new type or dates: everyone approves again
     lv.leave_type_id, lv.start_date, lv.end_date, lv.days = lt.id, start, end, v.days
     if "reason" in changes:
@@ -235,6 +237,8 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
     lv.updated_by = p.id
     _flush_or_overlap(db)
     db.refresh(lv)
+    if asked_again:
+        heads.pass_over_away(db, lv)
     sync_ticket(db, p, lv)
     audit.record(
         db, p.id, "update", "leave_request", lv.id, lv.employee.company_id, before=before, after=audit.snap(lv)
@@ -271,21 +275,26 @@ def _decide(
 
 
 def _decisions(lv: LeaveRequest) -> dict[str, str]:
-    return {a.step: a.status for a in lv.approvals}
+    """One status per step; with several heads of department, a rejection by one of them counts."""
+    out: dict[str, str] = {}
+    for a in lv.approvals:
+        if out.get(a.step) != "rejected":
+            out[a.step] = a.status
+    return out
 
 
 def open_steps(db: Session, lv: LeaveRequest) -> list[str]:
-    """Steps that can be signed now, in order (S, 2026-12-12): head of department, then HR and Finance, then the
-    Manager. A head of department on leave today is passed over."""
+    """Steps that can be signed now, in order (S, 2026-12-12): every head of department, then HR and Finance, then
+    the Manager."""
     if lv.status != "pending":
         return []
-    return R.open_steps(_decisions(lv), heads.head_state(db, lv.employee))
+    return R.open_steps(_decisions(lv), bool(heads.waiting(db, lv)))
 
 
 def signable_steps(db: Session, p: Principal, lv: LeaveRequest) -> list[str]:
     """The approval steps this person can sign now (S, 2026-12-11): only the one set for them on the Users page,
-    and only one step per leave; the head of department step only by the employee's own head of department. The
-    System Administrator can sign any open step."""
+    and only one step per leave; the head of department step only by a head of the employee who has not answered yet.
+    The System Administrator can sign any open step."""
     can_open = open_steps(db, lv)
     if not can_open:
         return []
@@ -296,7 +305,8 @@ def signable_steps(db: Session, p: Principal, lv: LeaveRequest) -> list[str]:
     if p.user.employee_id is not None and p.user.employee_id == lv.employee_id:
         return []  # S, 2026-12-22: approvers sign in with their own employee code; nobody approves their own leave
     if "hod" in can_open:
-        return ["hod"] if p.can(heads.HEAD_PERMISSION) and heads.heads_of(p.user.employee_id, lv.employee) else []
+        mine = p.can(heads.HEAD_PERMISSION) and p.user.employee_id in {h.id for h in heads.waiting(db, lv)}
+        return ["hod"] if mine else []
     st = p.leave_step
     return [st] if st and st in can_open else []
 
@@ -324,10 +334,12 @@ def _steps(db: Session, p: Principal, lv: LeaveRequest, step: str | None) -> lis
         raise invalid(f"Unknown approval step '{step}'.", {"field": "step"})
     can_sign = signable_steps(db, p, lv)
     if step is not None:
-        if step in {a.step for a in lv.approvals}:
+        now = open_steps(db, lv)
+        mine = step == "hod" and any(a.head_id == p.user.employee_id for a in lv.approvals if a.head_id is not None)
+        if (mine and not p.is_admin) or (step not in now and step in {a.step for a in lv.approvals}):
             raise conflict(f"The {labels[step]} approval is already given.")
         if step not in can_sign:
-            if step not in open_steps(db, lv):
+            if step not in now:
                 raise conflict(f"The {labels[step]} approval comes later: {_waiting_for(db, lv)}.")
             raise forbidden(f"Only the person set to approve as {labels[step]} can give this approval.")
         return [step]
@@ -378,12 +390,15 @@ def _waiting_for(db: Session, lv: LeaveRequest) -> str:
 
 def _sign(db: Session, p: Principal, lv: LeaveRequest, steps: list[str], status: str, note: str) -> LeaveRequest:
     at = now_utc()
-    head = heads.head_state(db, lv.employee)
-    if head == "away" and "hod" not in _decisions(lv) and "hod" not in steps:
-        # the head of department is on leave: HR and Finance go ahead, and it is noted (S, 2026-12-12)
-        lv.approvals.append(LeaveApproval(step="hod", status="skipped", note=R.HOD_AWAY_NOTE, decided_at=at))
     for st in steps:
-        lv.approvals.append(LeaveApproval(step=st, status=status, note=note, decided_by=p.id, decided_at=at))
+        # a head of department gives their own approval; the System Administrator gives it for every head still waiting
+        whose: list[int | None] = [None]
+        if st == "hod":
+            whose = [h.id for h in heads.waiting(db, lv) if p.is_admin or h.id == p.user.employee_id]
+        for h in whose:
+            lv.approvals.append(
+                LeaveApproval(step=st, head_id=h, status=status, note=note, decided_by=p.id, decided_at=at)
+            )
     db.flush()
     for st in steps:
         audit.record(
@@ -395,7 +410,7 @@ def _sign(db: Session, p: Principal, lv: LeaveRequest, steps: list[str], status:
             lv.employee.company_id,
             after={"step": st, "status": status, "note": note},
         )
-    result = R.approval_result(_decisions(lv), head)
+    result = R.approval_result(_decisions(lv), bool(heads.waiting(db, lv)))
     if result != "pending":
         return _decide(db, p, lv, result, note, ("pending",))
     db.refresh(lv)
@@ -406,7 +421,7 @@ def approve(
     db: Session, p: Principal, lv: LeaveRequest, note: str, step: str | None = None, body: S.StepPartIn | None = None
 ) -> LeaveRequest:
     """Signs this login's approval step(s) with what HR / Finance fill in. The leave turns approved once every
-    step approved: head of department (if any), HR, Finance and Manager."""
+    step approved: every head of department (if any), HR, Finance and Manager."""
     steps = _steps(db, p, lv, step)
     _fill_parts(db, p, lv, steps, body or S.StepPartIn(), require=True)
     lv = _sign(db, p, lv, steps, "approved", note)

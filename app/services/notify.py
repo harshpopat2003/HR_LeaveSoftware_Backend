@@ -1,8 +1,8 @@
 """Who gets which automatic email (S, 2026-12-23).
 
-Leave: each time an approval opens, the people who can give it are emailed: the head of department first (when the
-employee has one who is not on leave), then HR and Finance together, then the Manager of the employee's division.
-When the last one approves, the employee is told.
+Leave: each time an approval opens, the people who can give it are emailed: every head of department first (when the
+employee has any, except one on leave that day), then HR and Finance together once all heads approved, then the Manager
+of the employee's division. When the last one approves, the employee is told.
 
 Weekly: HR and the HR manager get one email on Monday morning with the passports and ID cards that need attention
 and the visit visas from a month before they end, until the person is made an employee or cancelled."""
@@ -18,7 +18,7 @@ from app import email_templates as T
 from app.clock import now_utc, today
 from app.config import get_settings
 from app.deps import Principal, Scope, principal_for, scope, visit_check
-from app.models import VISIT_ACTIVE, EmailQueue, Employee, LeaveRequest, Role, User, VisitVisa
+from app.models import VISIT_ACTIVE, EmailQueue, Employee, LeaveApproval, LeaveRequest, Role, User, VisitVisa
 from app.rules import leave_rules as R
 from app.services import documents, heads, leaves, outbox, visas
 from app.services.rules import RulesCache
@@ -59,22 +59,28 @@ def _works_as(e: Employee) -> str:
     return ", ".join(x for x in (e.designation, e.department.name, e.division) if x and x.strip())
 
 
-def _steps(db: Session, lv: LeaveRequest, asked: str) -> list[T.StepLine]:
-    """Every approval this leave needs, in order, as the person asked for `asked` reads it."""
-    given = {a.step: a for a in lv.approvals}
+def _steps(db: Session, lv: LeaveRequest, asked: str, me: int | None = None) -> list[T.StepLine]:
+    """Every approval this leave needs, in order, as the person asked for `asked` reads it. `me`: the head of
+    department (their employee) who is asked."""
     waiting = leaves.open_steps(db, lv)
-    head = heads.head_state(db, lv.employee)
+    given: list[tuple[str, str, LeaveApproval | None, int | None]] = []
+    to_come = heads.waiting(db, lv)
+    past = [a for a in lv.approvals if a.step == "hod"]
+    several = len(past) + len(to_come) > 1
+    people = [(a.head, a) for a in past] + [(h, None) for h in to_come]
+    for h, a in sorted(people, key=lambda x: x[0].full_name if x[0] else ""):
+        name = f"Head of department, {T.tidy_name(h.full_name)}" if several and h else "Head of department"
+        given.append(("hod", name, a, h.id if h else None))
+    by_step = {a.step: a for a in lv.approvals}
+    given += [(k, label, by_step.get(k), None) for k, label in R.APPROVAL_STEPS if k != "hod"]
     out = []
-    for step, label in R.APPROVAL_STEPS:
-        a = given.get(step)
+    for step, label, a, head_id in given:
         if a is not None and a.status == "approved":
             local = a.decided_at.astimezone(ZoneInfo(get_settings().timezone))
             out.append(T.StepLine(label, f"Approved {local.day} {local:%b}", "done"))
-        elif step == "hod" and (head == "away" or a is not None):
+        elif a is not None:
             out.append(T.StepLine(label, "On leave, passed over", "later"))
-        elif step not in R.needed_steps(head):
-            continue
-        elif step == asked:
+        elif step == asked and head_id == me:
             out.append(T.StepLine(label, "Waiting for you", "you"))
         else:
             out.append(T.StepLine(label, "Waiting" if step in waiting else "After that", "later"))
@@ -82,13 +88,14 @@ def _steps(db: Session, lv: LeaveRequest, asked: str) -> list[T.StepLine]:
 
 
 def approvers(db: Session, lv: LeaveRequest, step: str) -> list[User]:
-    """The logins that can give this approval now, by the same rules as the Approvals page.
+    """The logins to email for this approval: those who can give it now, by the same rules as the Approvals page,
+    except the ones whose leave emails are off on the Users page (the owners, S, 2026-12-24).
 
     Manager: the manager of the employee's division gets it. The managers who see every division are asked only when
     that division has no manager of its own, or theirs is on leave, has no email or is the one asking for leave."""
-    stmt = select(User).where(User.is_active.is_(True))
+    stmt = select(User).where(User.is_active.is_(True), User.leave_emails.is_(True))
     if step == "hod":
-        stmt = stmt.where(User.employee_id == lv.employee.head_id)
+        stmt = stmt.where(User.employee_id.in_([h.id for h in heads.waiting(db, lv)]))
     else:
         stmt = stmt.where(User.leave_approval == step)
     can: list[User] = []
@@ -109,17 +116,45 @@ def approvers(db: Session, lv: LeaveRequest, step: str) -> list[User]:
 
 
 def _intro(db: Session, lv: LeaveRequest, step: str) -> str:
-    done = {a.step: a.status for a in lv.approvals}
+    asked = [a for a in lv.approvals if a.step == "hod"]
     if step == "hod":
+        if len(asked) + len(heads.waiting(db, lv)) > 1:
+            return "You are one of their heads of department. Each of them approves before it goes to HR and Finance."
         return "You are their head of department, so your approval comes first."
     if step == "manager":
         return "HR and Finance have approved. Yours is the last approval."
     label = dict(R.APPROVAL_STEPS)[step]
-    if done.get("hod") == "approved":
-        return f"The head of department has approved. It now waits for {label}."
-    if heads.head_state(db, lv.employee) == "away":
-        return f"The head of department is on leave, so it comes straight to {label}."
+    yes = [a for a in asked if a.status == "approved"]
+    if yes:
+        who = "The head of department has" if len(yes) == 1 else "The heads of department have"
+        return f"{who} approved. It now waits for {label}."
+    if asked:
+        who = "The head of department is" if len(asked) == 1 else "The heads of department are"
+        return f"{who} on leave, so it comes straight to {label}."
     return f"It waits for the approval of {label}."
+
+
+def _ask_head(db: Session, lv: LeaveRequest, h: Employee, users: list[User], changed: bool) -> None:
+    """The email to one head of department, with their own line marked as waiting for them."""
+    e = lv.employee
+    s = get_settings()
+    mail = T.leave_waiting(
+        e.full_name, e.emp_no, _works_as(e), _facts(lv), _steps(db, lv, "hod", h.id), _intro(db, lv, "hod"),
+        _url("/me/team"), s.app_url, changed, s.email_reply_to,
+    )  # fmt: skip
+    to = {address(u).lower() for u in users if u.employee_id == h.id} - {""}
+    for a in sorted(to) or [""]:  # "": kept as a record that this head could not be emailed
+        outbox.queue(db, a, mail, "leave_step", leave_id=lv.id, step="hod")
+
+
+def head_added(db: Session, h: Employee, team: Collection[Employee]) -> None:
+    """New people under a head of department: their leaves that HR, Finance and the Manager have not decided on yet
+    now need this head too, so the head is told."""
+    ids = [e.id for e in team]
+    stmt = select(LeaveRequest).where(LeaveRequest.employee_id.in_(ids), LeaveRequest.status == "pending")
+    for lv in db.scalars(stmt.order_by(LeaveRequest.id)).unique():
+        if any(x.id == h.id for x in heads.waiting(db, lv)):
+            _ask_head(db, lv, h, approvers(db, lv, "hod"), False)
 
 
 def leave_waits(db: Session, lv: LeaveRequest, steps: Collection[str], changed: bool = False) -> None:
@@ -128,7 +163,12 @@ def leave_waits(db: Session, lv: LeaveRequest, steps: Collection[str], changed: 
     s = get_settings()
     told: set[str] = set()
     for step in steps:
-        link = _url("/me/team" if step == "hod" else "/approvals")
+        if step == "hod":
+            users = approvers(db, lv, step)
+            for h in heads.waiting(db, lv):
+                _ask_head(db, lv, h, users, changed)
+            continue
+        link = _url("/approvals")
         mail = T.leave_waiting(
             e.full_name, e.emp_no, _works_as(e), _facts(lv), _steps(db, lv, step), _intro(db, lv, step), link,
             s.app_url, changed, s.email_reply_to,
@@ -158,8 +198,9 @@ def _tell_employee(db: Session, lv: LeaveRequest) -> None:
     outbox.queue(db, to, mail, "leave_approved", leave_id=lv.id)
 
 
-def head_went_away(db: Session) -> None:
-    """A head of department was asked and then went on leave: HR and Finance can now go ahead, so they are told."""
+def heads_no_longer_asked(db: Session) -> None:
+    """The heads of department were asked, and the ones still to approve were then taken off the employee or their
+    login was switched off: HR and Finance can now go ahead, so they are told."""
     asked = exists().where(EmailQueue.leave_id == LeaveRequest.id, EmailQueue.step == "hod")
     passed_on = exists().where(EmailQueue.leave_id == LeaveRequest.id, EmailQueue.step.in_(R.DEPARTMENT_STEPS))
     for lv in db.scalars(select(LeaveRequest).where(LeaveRequest.status == "pending", asked, ~passed_on)).unique():

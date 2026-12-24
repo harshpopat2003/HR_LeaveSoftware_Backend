@@ -5,7 +5,16 @@ from typing import TYPE_CHECKING
 
 from app import schemas as S
 from app.clock import today
-from app.models import AirTicket, Company, DocumentRenewal, Employee, EmployeeDocument, LeaveRequest, User
+from app.models import (
+    AirTicket,
+    Company,
+    DocumentRenewal,
+    Employee,
+    EmployeeDocument,
+    LeaveApproval,
+    LeaveRequest,
+    User,
+)
 from app.rules import leave_rules as R
 from app.services import accommodation
 from app.services.rules import RulesCache
@@ -183,33 +192,32 @@ def leave_out(lv: LeaveRequest, my_steps: list[str] | None = None, my_parts: lis
 
 
 def approval_steps(lv: LeaveRequest) -> list[S.LeaveStepOut]:
-    """Head of department (when the employee has one), HR, Finance and Manager, in that order, with what each
+    """Every head of department (when the employee has any), HR, Finance and Manager, in that order, with what each
     decided. A leave approved or rejected before the steps came in has none."""
     from sqlalchemy.orm import object_session
 
     from app.services import heads
 
-    done = {a.step: a for a in lv.approvals}
-    if not done and lv.status != "pending":
+    if not lv.approvals and lv.status != "pending":
         return []
     db = object_session(lv)
-    head = heads.head_state(db, lv.employee) if db is not None and lv.status == "pending" else "none"
-    out = []
-    for key, label in R.APPROVAL_STEPS:
-        a = done.get(key)
-        if key == "hod" and a is None and head == "none":
-            continue
-        out.append(
-            S.LeaveStepOut(
-                step=key,
-                label=label,
-                status=a.status if a else "waiting",
-                decided_by=a.decider.full_name if a and a.decider else None,
-                decided_at=a.decided_at if a else None,
-                note=a.note if a else (R.HOD_AWAY_NOTE if key == "hod" and head == "away" else ""),
-            )
+
+    def out(key: str, a: LeaveApproval | None, person: Employee | None = None) -> S.LeaveStepOut:
+        return S.LeaveStepOut(
+            step=key,
+            label=dict(R.APPROVAL_STEPS)[key],
+            person=person.full_name if person else "",
+            status=a.status if a else "waiting",
+            decided_by=a.decider.full_name if a and a.decider else None,
+            decided_at=a.decided_at if a else None,
+            note=a.note if a else "",
         )
-    return out
+
+    steps = [out("hod", a, a.head) for a in lv.approvals if a.step == "hod"]
+    steps += [out("hod", None, h) for h in (heads.waiting(db, lv) if db is not None else [])]
+    steps.sort(key=lambda x: x.person)
+    done = {a.step: a for a in lv.approvals}
+    return steps + [out(k, done.get(k)) for k in R.STEP_KEYS if k != "hod"]
 
 
 def leave_brief(lv: R.LeaveFacts | LeaveRequest, days: int | None = None) -> S.LeaveBrief:
@@ -351,6 +359,7 @@ def user_out(u: User) -> S.UserOut:
         if u.visit_visa
         else None,
         leave_approval=u.leave_approval,
+        leave_emails=u.leave_emails,
         asset_categories=cats,
         divisions=u.divisions,
         avatar_url=avatars.url(u),

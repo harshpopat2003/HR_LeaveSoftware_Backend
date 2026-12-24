@@ -202,6 +202,7 @@ def create_user(
         role_id=role.id,
         role_checked=True,
         leave_approval=body.leave_approval,
+        leave_emails=body.leave_emails,
     )
     accounts.set_password(u, body.password, keep_to_send=True)  # emailed later; changed at the first sign-in
     u.companies = _companies(db, body.company_ids)
@@ -261,6 +262,8 @@ def update_user(
         _link_employee(db, u, _role(db, u.role_id), u.employee_id)
     if "leave_approval" in changes:
         u.leave_approval = changes["leave_approval"]
+    if changes.get("leave_emails") is not None:
+        u.leave_emails = changes["leave_emails"]
     if changes.get("divisions") is not None:
         _set_divisions(db, u, _role(db, u.role_id), changes["divisions"])
     elif u.divisions and _role(db, u.role_id).key == ADMIN_ROLE:

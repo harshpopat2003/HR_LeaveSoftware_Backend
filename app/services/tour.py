@@ -236,7 +236,8 @@ def _team_demo(p: Principal) -> S.TourDemo:
     title, fields = _STEP_FORMS["hod"]
     return S.TourDemo(
         title="When someone in your team asks for leave",
-        intro="Their request comes to you first. After you approve, it goes on to HR, Finance and the Manager.",
+        intro="Their request comes to you first. After you approve, it goes on to HR, Finance and the Manager. If "
+        "they have more than one head of department, all of them approve first.",
         heading="Leave request",
         facts=_SAMPLE_LEAVE,
         chain=_chain("hod"),
@@ -334,8 +335,8 @@ _CHAPTERS: list[_Chapter] = [
     ),
     _Chapter(
         "/heads", "Heads of department", "Menu, People, then Heads of department",
-        [("list", "Who heads whom", "Each head of department and their team. A head approves their team's leave "
-          "first.")],
+        [("list", "Who heads whom", "Each head of department and their team. They approve their team's leave "
+          "first. An employee can have several heads: all of them approve.")],
         _perm("team.assign"),
     ),
     _Chapter(

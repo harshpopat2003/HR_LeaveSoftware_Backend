@@ -790,7 +790,8 @@ class LeaveStepOut(Camel):
 
     step: str
     label: str
-    status: str  # waiting | approved | rejected
+    person: str = ""  # step hod: which head of department (an employee can have several, S, 2026-12-24)
+    status: str  # waiting | approved | rejected | skipped
     decided_by: str | None = None
     decided_at: datetime | None = None
     note: str = ""
@@ -1103,6 +1104,7 @@ class UserOut(Camel):
     employee: "PersonRef | None" = None  # the employee this login belongs to (Employee role)
     visit_visa: "PersonRef | None" = None  # or the visit visa person (S, 2026-12-22)
     leave_approval: str | None = None  # manager | hr | finance: the leave approval this person gives
+    leave_emails: bool = True  # emailed when a leave waits for their approval (off for the owners, S, 2026-12-24)
     asset_categories: list[str] = []  # asset categories whose hand-overs this person approves
     divisions: list[str] = []  # S, 2026-12-23: the divisions this login sees; empty = every division
     login_sent_at: datetime | None = None  # when the login details were last emailed
@@ -1131,6 +1133,7 @@ class UserIn(CamelIn):
     # S, 2026-12-22: or a visit visa person (username = their SPV code); login_type "employee" covers both codes
     visit_visa_id: int | None = None
     leave_approval: LeaveApproval | None = None  # which leave approval this person gives
+    leave_emails: bool = True  # emailed when a leave waits for their approval
     divisions: list[str] = []  # S, 2026-12-23: the divisions this login sees; empty = every division
 
 
@@ -1142,6 +1145,7 @@ class UserPatch(CamelIn):
     unlock: bool | None = None
     employee_id: int | None = None  # None with the field sent: no employee
     leave_approval: LeaveApproval | None = None  # None with the field sent: gives no leave approval
+    leave_emails: bool | None = None
     divisions: list[str] | None = None  # sent empty: every division
 
 
@@ -1750,6 +1754,7 @@ class AssetMoveOut(Camel):
     status: str
     from_employee: PersonRef | None
     to_employee: PersonRef | None
+    division: str = ""  # of the person, for the Approvals page; "PLASTIC to SIGN" when a transfer changes it
     on_date: date
     quantity: int
     note: str

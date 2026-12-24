@@ -486,8 +486,9 @@ def license_status(expiry: date | None, today: date) -> tuple[int | None, str]:
 # page (users.leave_approval), apart from the role, which only says what a person can see and change. The System
 # Administrator can give any of them.
 # Order (S, 2026-12-12): the employee's head of department first (when they have one), then HR and Finance (either
-# first), then the Manager at the end. While the head of department is on leave, the leave goes on to HR and
-# Finance without them (their step is marked "skipped").
+# first), then the Manager at the end. An employee can have several heads of department, and every one of them has to
+# approve (S, 2026-12-24). A head who is on leave on the day the leave is requested is not asked (marked "skipped");
+# this is looked at on that day only.
 APPROVAL_STEPS: tuple[tuple[str, str], ...] = (
     ("hod", "Head of department"),
     ("hr", "HR"),
@@ -499,16 +500,12 @@ DEPARTMENT_STEPS = ("hr", "finance")
 HOD_AWAY_NOTE = "Head of department on leave"
 
 
-def needed_steps(head: str) -> tuple[str, ...]:
-    """head: 'none' (no head of department), 'here' or 'away' (on leave today)."""
-    return STEP_KEYS if head != "none" else tuple(k for k in STEP_KEYS if k != "hod")
-
-
-def open_steps(decisions: dict[str, str], head: str) -> list[str]:
-    """The steps that can be signed now, in order: head of department, then HR and Finance, then the Manager."""
+def open_steps(decisions: dict[str, str], heads_waiting: bool) -> list[str]:
+    """The steps that can be signed now, in order: the heads of department (while one still has to approve), then HR
+    and Finance, then the Manager."""
     if "rejected" in decisions.values():
         return []
-    if head == "here" and "hod" not in decisions:
+    if heads_waiting:
         return ["hod"]
     dept = [k for k in DEPARTMENT_STEPS if k not in decisions]
     if dept:
@@ -516,12 +513,12 @@ def open_steps(decisions: dict[str, str], head: str) -> list[str]:
     return [] if "manager" in decisions else ["manager"]
 
 
-def approval_result(decisions: dict[str, str], head: str = "none") -> str:
-    """The leave's status from the steps decided so far: one rejection rejects; it is approved once every needed
-    step is approved (a head of department away on leave counts as skipped)."""
+def approval_result(decisions: dict[str, str], heads_waiting: bool = False) -> str:
+    """The leave's status from the steps decided so far: one rejection rejects; it is approved once every head of
+    department who is asked, HR, Finance and the Manager have approved."""
     if "rejected" in decisions.values():
         return "rejected"
-    if all(decisions.get(k) in ("approved", "skipped") for k in needed_steps(head)):
+    if not heads_waiting and all(decisions.get(k) == "approved" for k in STEP_KEYS if k != "hod"):
         return "approved"
     return "pending"
 

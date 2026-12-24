@@ -33,7 +33,7 @@ def allowed() -> bool:
 
 def look() -> None:
     with SessionLocal() as db:
-        notify.head_went_away(db)
+        notify.heads_no_longer_asked(db)
         notify.queue_weekly(db)
         db.commit()
 

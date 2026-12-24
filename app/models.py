@@ -16,6 +16,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Column,
     Date,
     DateTime,
     ForeignKey,
@@ -24,6 +25,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Table,
     Text,
     UniqueConstraint,
     func,
@@ -153,9 +155,10 @@ class Employee(Tracked, Base):
         ForeignKey("accommodation_rooms.id", ondelete="SET NULL", name="fk_employees_accommodation_room"),
         index=True,
     )
-    # the head of department who approves this employee's leave first (S, 2026-12-12)
-    head_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("employees.id", ondelete="SET NULL", name="fk_employees_head"), index=True
+    # not used since 0063 (an employee can have several heads: employee_heads). The column stays for the moment so
+    # that the version running before the update keeps working while the database is changed.
+    old_head_id: Mapped[int | None] = mapped_column(
+        "head_id", BigInteger, ForeignKey("employees.id", ondelete="SET NULL", name="fk_employees_head"), index=True
     )
     home_state: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
     religion: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")  # private: Admin and HR only
@@ -203,11 +206,27 @@ class Employee(Tracked, Base):
     )
     accommodation: Mapped["Accommodation | None"] = relationship(lazy="joined")
     accommodation_room: Mapped["AccommodationRoom | None"] = relationship(lazy="joined")
-    head: Mapped["Employee | None"] = relationship(remote_side="Employee.id", foreign_keys=[head_id], lazy="select")
+    # the heads of department who approve this employee's leave first, all of them (S, 2026-12-24)
+    heads: Mapped[list["Employee"]] = relationship(
+        secondary="employee_heads",
+        primaryjoin="Employee.id == employee_heads.c.employee_id",
+        secondaryjoin="Employee.id == employee_heads.c.head_id",
+        order_by="Employee.emp_no",
+        lazy="select",
+    )
 
     @property
     def full_name(self) -> str:
         return self.legal_name or f"{self.first_name} {self.last_name}".strip()
+
+
+employee_heads = Table(
+    "employee_heads",
+    Base.metadata,
+    Column("employee_id", BigInteger, ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True),
+    Column("head_id", BigInteger, ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True, index=True),
+    CheckConstraint("employee_id <> head_id", name="ck_employee_heads_other"),
+)
 
 
 class EmployeeDocument(Tracked, Base):
@@ -317,12 +336,14 @@ class LeaveRequest(Tracked, Base):
 
 class LeaveApproval(Base):
     """One department's decision on a leave (S, 2026-12-11): head of department, HR, Finance and Manager each
-    approve. The leave is approved once every step has approved; one rejection rejects it. 'skipped': the head of
-    department was on leave, so HR and Finance went ahead (S, 2026-12-12)."""
+    approve. The leave is approved once every step has approved; one rejection rejects it. An employee with several
+    heads of department has one row per head (head_id), and all of them approve. 'skipped': that head was on leave on
+    the day the leave was requested, so their approval is not needed (S, 2026-12-24)."""
 
     __tablename__ = "leave_approvals"
     __table_args__ = (
-        UniqueConstraint("leave_id", "step", name="ux_leave_approvals_step"),
+        Index("ux_leave_approvals_step", "leave_id", "step", unique=True, postgresql_where=text("step <> 'hod'")),
+        Index("ux_leave_approvals_head", "leave_id", "head_id", unique=True, postgresql_where=text("step = 'hod'")),
         CheckConstraint("status IN ('approved', 'rejected', 'skipped')", name="ck_leave_approvals_status"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -330,12 +351,17 @@ class LeaveApproval(Base):
         BigInteger, ForeignKey("leave_requests.id", ondelete="CASCADE"), nullable=False, index=True
     )
     step: Mapped[str] = mapped_column(String(20), nullable=False)
+    # step hod only: whose approval this is (the System Administrator can give it for them)
+    head_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("employees.id", ondelete="SET NULL", name="fk_leave_approvals_head")
+    )
     status: Mapped[str] = mapped_column(String(10), nullable=False)
     note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     leave: Mapped[LeaveRequest] = relationship(back_populates="approvals")
     decider: Mapped["User | None"] = relationship(lazy="joined")
+    head: Mapped["Employee | None"] = relationship(lazy="select")
 
 
 class LeaveAdjustment(Tracked, Base):
@@ -461,6 +487,8 @@ class User(Timestamps, Base):
     # which leave approval this person gives (S, 2026-12-11): manager | hr | finance, or none. Set on the Users page,
     # apart from the role, which only says what the person can see and change.
     leave_approval: Mapped[str | None] = mapped_column(String(20))
+    # S, 2026-12-24: the owners approve in the app but get no email when a leave waits for them
+    leave_emails: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     # S, 2026-12-23: the divisions this person sees (Sanket: PLASTIC, Paul: SIGN); empty = every division
     divisions: Mapped[list[str]] = mapped_column(
         ARRAY(String(40)), nullable=False, default=list, server_default=text("'{}'::varchar[]")

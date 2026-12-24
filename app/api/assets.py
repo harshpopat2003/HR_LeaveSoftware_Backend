@@ -204,9 +204,16 @@ def _outcome(m: AssetMovement) -> str:
     return m.status
 
 
+def _divisions(db: Session, model: type[Employee] | type[VisitVisa], ids: set[int | None]) -> dict[int, str]:
+    rows = db.execute(select(model.id, model.division).where(model.id.in_({i for i in ids if i is not None})))
+    return {i: d for i, d in rows if d}
+
+
 def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = None) -> list[S.AssetMoveOut]:
     people = _people(db, {m.from_employee_id for m in moves} | {m.to_employee_id for m in moves})
     visas = _visas(db, {m.from_visit_visa_id for m in moves} | {m.to_visit_visa_id for m in moves})
+    staff = _divisions(db, Employee, {m.from_employee_id for m in moves} | {m.to_employee_id for m in moves})
+    visit = _divisions(db, VisitVisa, {m.from_visit_visa_id for m in moves} | {m.to_visit_visa_id for m in moves})
     users = employees.user_names(db, {m.created_by for m in moves} | {m.decided_by for m in moves})
     assets = {a.id: a for a in db.scalars(select(Asset).where(Asset.id.in_({m.asset_id for m in moves if m.asset_id})))}
     cat_rows = {c.id: c for c in db.scalars(select(AssetCategory))}
@@ -215,6 +222,10 @@ def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = Non
     out = []
     for m in moves:
         a = assets.get(m.asset_id) if m.asset_id else None
+        division = [
+            staff.get(m.from_employee_id or 0) or visit.get(m.from_visit_visa_id or 0),
+            staff.get(m.to_employee_id or 0) or visit.get(m.to_visit_visa_id or 0),
+        ]
         out.append(
             S.AssetMoveOut(
                 id=m.id,
@@ -228,6 +239,7 @@ def _move_out(db: Session, moves: list[AssetMovement], p: Principal | None = Non
                 status=m.status,
                 from_employee=_who(people, visas, m.from_employee_id, m.from_visit_visa_id),
                 to_employee=_who(people, visas, m.to_employee_id, m.to_visit_visa_id),
+                division=" to ".join(dict.fromkeys(d for d in division if d)),
                 on_date=m.on_date,
                 quantity=m.quantity,
                 note=m.note,

@@ -688,7 +688,8 @@ def seed_head(db: Session, emp_no: str, team: tuple[str, ...], password: str | N
         if e is None or e.id == head.id:
             missing.append(no)
             continue
-        e.head_id = head.id
+        if head not in e.heads:
+            e.heads.append(head)
         placed.append(e.emp_no)
     db.flush()
     return {"username": username, "password": pw, "team": placed, "missing": missing}
