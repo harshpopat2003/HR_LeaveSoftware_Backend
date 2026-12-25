@@ -191,6 +191,7 @@ class Employee(Tracked, Base):
     home_address: Mapped[str] = mapped_column(String(300), nullable=False, server_default="")
     home_city_country: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
     documents_submitted: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
+    passport_collected: Mapped[bool | None]  # S, 2026-12-25: the company has the passport; empty = not answered
     # [{"name", "relation", "age", "profession"}], at most 10
     dependants: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
 

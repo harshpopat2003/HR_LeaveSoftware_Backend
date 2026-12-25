@@ -328,15 +328,17 @@ def test_employee_detail_form(
         "homeCityCountry": "682001, Kochi, India",
         "bankAddress": "Al Qasimia, Sharjah",
         "documentsSubmitted": "Passport copy, photos",
+        "passportCollected": False,
         "dependants": [{"name": "Anu", "relation": "Wife", "age": "34", "profession": "Teacher"}],
     }
     r = client.patch(url, headers=as_hr, json=body)
     assert r.status_code == 200, r.text
     got = r.json()
     assert got["medicalAlerts"] == "Asthma" and got["dependants"][0]["relation"] == "Wife"
+    assert got["passportCollected"] is False
     # managers don't see it
     m = client.get(url, headers=as_manager).json()
-    assert m["medicalAlerts"] == "" and m["dependants"] == []
+    assert m["medicalAlerts"] == "" and m["dependants"] == [] and m["passportCollected"] is None
     # at most 10 dependants
     many = {"dependants": [{"name": f"x{i}"} for i in range(11)]}
     assert client.patch(url, headers=as_hr, json=many).status_code == 422

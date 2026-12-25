@@ -4,7 +4,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Role, User
+from app.models import Employee, Role, User
+from app.services import accounts
 from tests.conftest import company_id
 
 
@@ -257,8 +258,6 @@ def test_remove_login(client: TestClient, as_admin: dict[str, str], db: Session)
 def test_login_by_employee_code_or_email(client: TestClient, as_admin: dict[str, str], db: Session) -> None:
     """S, 2026-12-21: owners and visit visa people sign in with their email; staff with their employee code, which
     must be an active employee in the app (one login each)."""
-    from app.models import Employee
-
     mgr = _role_id(db, "manager")
     owner = {"loginType": "email", "fullName": "Owner", "email": "Owner@Example.com", "password": "longenough1"}
     r = client.post("/api/v1/users", json=owner | {"roleId": mgr}, headers=as_admin)
@@ -279,3 +278,24 @@ def test_login_by_employee_code_or_email(client: TestClient, as_admin: dict[str,
     db.flush()
     u2 = next(x for x in db.scalars(select(Employee).where(Employee.status == "left")) if x.id not in used)
     assert client.post("/api/v1/users", json=staff | {"employeeId": u2.id}, headers=as_admin).status_code == 422
+
+
+def test_password_is_made_by_the_app(client: TestClient, as_admin: dict[str, str], db: Session) -> None:
+    """S, 2026-12-25: nobody types a password for a login with an email; without an email one has to be typed."""
+    role = next(r["id"] for r in client.get("/api/v1/roles", headers=as_admin).json() if r["key"] == "hr")
+    body = {"fullName": "Prashant Kumar", "loginType": "email", "email": "prashant@example.com", "roleId": role}
+    r = client.post("/api/v1/users", json=body, headers=as_admin)
+    assert r.status_code == 201, r.text
+    assert r.json()["credentialsWaiting"] is True
+    u = db.get(User, r.json()["id"])
+    assert u is not None and u.must_change_password
+    made = accounts.initial_password(u)
+    assert made and len(made) == 14
+
+    emp = db.scalars(select(Employee).where(Employee.status == "active").order_by(Employee.id.desc())).first()
+    assert emp is not None
+    body = {"fullName": "No Email", "loginType": "employee", "employeeId": emp.id, "roleId": role}
+    r = client.post("/api/v1/users", json=body, headers=as_admin)
+    assert r.status_code == 422 and "in person" in r.text
+    r = client.post("/api/v1/users", json=body | {"password": "Given#In7Person"}, headers=as_admin)
+    assert r.status_code == 201, r.text

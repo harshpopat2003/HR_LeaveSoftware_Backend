@@ -104,7 +104,7 @@ def test_documents_then_employee(
     ids = {t.code: t.id for t in db.scalars(select(FileType))}
     # the passport copy came at the visit visa stage, without its number: the one on the record counts
     upload(client, as_hr, path, ids["PASSPORT"], expiryDate="2031-01-01")
-    _form(client, as_hr, v["id"])
+    _form(client, as_hr, v["id"], passportCollected=True)
     out = client.post(f"{V}/{v['id']}/e-visa", json={"category": "B"}, headers=as_hr).json()
     assert {n["key"]: n["done"] for n in out["needs"]} == dict.fromkeys(PAPERS, False) | {"PASSPORT": True}
     assert not out["ready"] and "Contract copy" in out["alsoMissing"]
@@ -129,6 +129,7 @@ def test_documents_then_employee(
     e = db.scalar(select(Employee).where(Employee.emp_no == "SPW034"))
     assert e is not None
     db.refresh(e)
+    assert e.passport_collected is True  # S, 2026-12-25: the answer on the detail form moves along
     got = {d.doc_type: (d.doc_number, d.expiry_date) for d in e.documents}
     assert got["passport"] == ("P123", date(2031, 1, 1)) and got["residence_visa"] == ("201/1", date(2028, 11, 1))
     assert set(got) == {"passport", "residence_visa", "work_permit", "emirates_id"}

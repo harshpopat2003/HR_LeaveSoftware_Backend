@@ -383,6 +383,8 @@ def convert(db: Session, p: Principal, v: VisitVisa, body: S.EmployeeCreate) -> 
     if missing:
         what = ", ".join(f"{n.label} ({n.detail.lower()})" for n in missing)
         raise conflict(f"These are needed first: {what}.", {"needs": [n.key for n in missing]})
+    if body.passport_collected is None:  # S, 2026-12-25: the answer on the detail form is not lost
+        body.passport_collected = (v.joining_form or {}).get("passport_collected")
     e = emp_svc.create(db, p, _with_papers(body, papers), visit_id=v.id)
     if e.accommodation_id is None and v.accommodation_id is not None:
         # where the person stays moves to the employee (S, 2026-12-14), unless the form placed them elsewhere

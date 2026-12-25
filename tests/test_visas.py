@@ -270,6 +270,11 @@ def test_joining_form(client: TestClient, as_hr: dict[str, str]) -> None:
     jf = r.json()["joiningForm"]
     assert jf["dateOfBirth"] == "1990-05-04" and jf["bankIban"] == "AE070331234567890123456"
     assert jf["dependants"][0]["relation"] == "Wife" and jf["homeBankCode"] == "SBIN0001234"
+    # S, 2026-12-25: passport collected, Yes or No; it may be left open
+    assert jf["passportCollected"] is None
+    for answer in (True, False):
+        r = client.put(f"{V}/{v['id']}/joining-form", headers=as_hr, json=form | {"passportCollected": answer})
+        assert r.status_code == 200 and r.json()["joiningForm"]["passportCollected"] is answer
     # saving the visit visa details keeps the form
     again = client.get(f"{V}/{v['id']}", headers=as_hr).json()
     assert again["joiningForm"]["visaType"] == "Employment"

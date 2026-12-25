@@ -388,6 +388,7 @@ class EmployeeBase(CamelIn):
     home_address: str = Field("", max_length=300)
     home_city_country: str = Field("", max_length=150)
     documents_submitted: str = Field("", max_length=500)
+    passport_collected: bool | None = None  # S, 2026-12-25: None = not answered yet
     dependants: list[Dependant] = Field(default_factory=list, max_length=10)
 
     @field_validator("bank_iban")
@@ -470,6 +471,7 @@ class EmployeePatch(CamelIn):
     home_address: str | None = Field(None, max_length=300)
     home_city_country: str | None = Field(None, max_length=150)
     documents_submitted: str | None = Field(None, max_length=500)
+    passport_collected: bool | None = None
     dependants: list[Dependant] | None = Field(None, max_length=10)
 
     @field_validator("bank_iban")
@@ -532,6 +534,7 @@ class EmployeeOut(Camel):
     home_address: str
     home_city_country: str
     documents_submitted: str
+    passport_collected: bool | None
     dependants: list[Dependant]
     company: CompanyRef
     department: DepartmentRef
@@ -1167,7 +1170,8 @@ class UserIn(CamelIn):
     username: str = Field("", max_length=100)  # ignored: the server sets it from the employee code or the email
     full_name: str = Field(min_length=1, max_length=150)
     email: EmailStr | None = None
-    password: str = Field(min_length=8, max_length=200)
+    # S, 2026-12-25: left out = the app makes a strong one, sent with "Send login details". Needed without an email.
+    password: str | None = Field(None, min_length=8, max_length=200)
     role_id: int
     company_ids: list[int] = []
     employee_id: int | None = None  # needed for the Employee role
@@ -1366,6 +1370,7 @@ class JoiningForm(CamelIn):
     home_bank_code: str = Field("", max_length=40)
     home_bank_currency: str = Field("", max_length=10)
     documents_submitted: str = Field("", max_length=500)
+    passport_collected: bool | None = None  # S, 2026-12-25: None = not answered yet
     dependants: list[Dependant] = Field(default_factory=list, max_length=10)
 
     @field_validator("bank_iban")

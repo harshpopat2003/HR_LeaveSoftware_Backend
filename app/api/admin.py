@@ -200,6 +200,11 @@ def create_user(
     elif body.employee_id is None:
         raise invalid("Choose the employee code this login is for.", {"field": "employeeId"})
     email = str(body.email).lower() if body.email else None
+    if not body.password and not email:
+        raise invalid(
+            "Without an email the login details can't be sent. Type a first password and give it to them in person.",
+            {"field": "password"},
+        )
     u = User(
         username=email or "",  # an employee login gets its employee code in _link_employee
         full_name=body.full_name,
@@ -210,7 +215,8 @@ def create_user(
         leave_approval=body.leave_approval,
         leave_emails=body.leave_emails,
     )
-    accounts.set_password(u, body.password, keep_to_send=True)  # emailed later; changed at the first sign-in
+    # emailed later with "Send login details"; changed at the first sign-in
+    accounts.set_password(u, body.password or accounts.make_password(), keep_to_send=True)
     u.companies = _companies(db, body.company_ids)
     _set_divisions(db, u, role, body.divisions)
     if body.visit_visa_id is not None and kind != "email":
