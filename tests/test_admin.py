@@ -125,8 +125,8 @@ def test_roles(client: TestClient, as_admin: dict[str, str], db: Session) -> Non
         "head_of_department",
         "it_asset_handler",
     }
-    assert roles["employee"]["permissions"] == ["self.view"]
-    assert sorted(roles["head_of_department"]["permissions"]) == ["self.view", "team.leaves"]
+    assert sorted(roles["employee"]["permissions"]) == ["assets.people", "self.view"]
+    assert sorted(roles["head_of_department"]["permissions"]) == ["assets.people", "self.view", "team.leaves"]
     assert len(roles["administrator"]["permissions"]) == 29 and roles["hr"]["userCount"] == 2
     assert all("team.assign" in roles[k]["permissions"] for k in ("administrator", "manager", "hr", "finance"))
     assert (

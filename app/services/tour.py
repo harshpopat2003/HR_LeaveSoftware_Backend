@@ -92,6 +92,8 @@ _STEP_FORMS: dict[str, tuple[str, list[S.TourField]]] = {
             _f("Last working date", "4 Jan 2027"),
             _f("Departure and arrival dates", "5 Jan 2027, 26 Jan 2027"),
             _f("Date of rejoining", "Can wait", hint="A reminder shows once the person should be back"),
+            _f("Passport released on", "4 Jan 2027"),
+            _f("Passport collected on", "Can wait", hint="A reminder shows when the person is back"),
         ],
     ),
     "finance": (
@@ -99,8 +101,6 @@ _STEP_FORMS: dict[str, tuple[str, list[S.TourField]]] = {
         [
             _f("Liabilities outstanding", "Yes or No", True, "Must be answered to approve"),
             _f("Liability details", "Loan balance AED 1,200"),
-            _f("Passport released on", "4 Jan 2027"),
-            _f("Passport collected on", "Can wait", hint="A reminder shows when the person is back"),
         ],
     ),
     "manager": (
@@ -202,10 +202,10 @@ def _apply_demo(p: Principal) -> S.TourDemo:
             _f("From and to", "5 Jan 2027 to 25 Jan 2027", True),
             _f("Phone number at home", "+91 98xx xxx xxx", True),
             _f("Alternate number", "Optional"),
-            _f("Leave salary", "Ask for it with this leave, or not"),
+            _f("Leave salary request", "Yes or No", True),
             _f("Travel from and to", "Dubai to Kochi"),
-            _f("Manager or supervisor", "Name and designation"),
-            _f("Alternate staff", "A colleague who covers your work"),
+            _f("Manager or supervisor", "Search by name", True),
+            _f("Alternate staff", "Search the colleague who covers your work"),
             _f("Reason", "Family visit"),
         ],
         actions=["Send request"],

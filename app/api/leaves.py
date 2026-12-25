@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, object_session
 from app import schemas as S
 from app.db import get_db
 from app.deps import PageParams, Principal, current_principal, paging, require, require_leave_approver, scope
-from app.errors import conflict, not_found
+from app.errors import AppError, conflict, not_found
 from app.models import LeaveAdjustment, LeaveRequest, LeaveType
 from app.services import audit, employees, facts, notify, present
 from app.services import leaves as svc
@@ -141,13 +141,26 @@ def leave_alternates(
     ]
 
 
+def _decide_or_undo(db: Session, p: Principal, lv: LeaveRequest, decision: str) -> LeaveRequest:
+    try:
+        return svc.decide_with_save(db, p, lv, decision)
+    except AppError:
+        db.rollback()  # the leave itself is not saved either
+        raise
+
+
 @router.post("/leaves", response_model=S.LeaveSaved, status_code=201)
 def create_leave(
-    body: S.LeaveIn, p: Principal = Depends(require("leaves.edit")), db: Session = Depends(get_db)
+    body: S.LeaveSaveIn, p: Principal = Depends(require("leaves.edit")), db: Session = Depends(get_db)
 ) -> S.LeaveSaved:
+    """Records a leave, with the approver's own approval when they give it on the form. All of it is saved or
+    nothing (S, 2026-12-25: a leave saved without its approval was refused as an overlap at the next try)."""
     e = employees.get(db, p, body.employee_id)
+    svc.check_required(body.model_dump())
     lv, warnings = svc.create(db, p, e, body)
-    notify.leave_waits(db, lv, svc.open_steps(db, lv))
+    if body.decision:
+        lv = _decide_or_undo(db, p, lv, body.decision)
+    notify.leave_moved(db, lv, [])
     db.commit()
     db.refresh(lv)
     return S.LeaveSaved(leave=_out(p, lv), warnings=warnings)
@@ -162,13 +175,18 @@ def get_leave(
 
 @router.patch("/leaves/{leave_id}", response_model=S.LeaveSaved)
 def update_leave(
-    leave_id: int, body: S.LeavePatch, p: Principal = Depends(require("leaves.edit")), db: Session = Depends(get_db)
+    leave_id: int, body: S.LeaveSavePatch, p: Principal = Depends(require("leaves.edit")), db: Session = Depends(get_db)
 ) -> S.LeaveSaved:
     lv = svc.get(db, p, leave_id)
     was = (lv.leave_type_id, lv.start_date, lv.end_date)
     lv, warnings = svc.update(db, p, lv, body)
+    before = svc.open_steps(db, lv)
+    if body.decision:
+        lv = _decide_or_undo(db, p, lv, body.decision)
     if lv.status == "pending" and was != (lv.leave_type_id, lv.start_date, lv.end_date):
         notify.leave_waits(db, lv, svc.open_steps(db, lv), changed=True)  # everyone approves again
+    elif body.decision:
+        notify.leave_moved(db, lv, before)
     db.commit()
     return S.LeaveSaved(leave=_out(p, lv), warnings=warnings)
 
@@ -235,7 +253,7 @@ def approval_follow_ups(
     db: Session = Depends(get_db),
 ) -> list[S.FollowUp]:
     """Approved leaves with details this login's department still has to fill: HR the date of rejoining once the
-    person should be back, Finance the passport collected date."""
+    person should be back, and the passport collected date."""
     return [
         S.FollowUp(leave=_out(p, lv), step=st, missing=missing)
         for lv, st, missing in svc.follow_ups(db, p, scope(p, company_id))

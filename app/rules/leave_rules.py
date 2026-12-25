@@ -8,9 +8,10 @@ Values that HR can change live in RulesConfig and are saved in the rule_sets tab
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -535,20 +536,43 @@ def taken_dates(
     return first, rejoining - timedelta(days=1)  # before `first` (0 days) if they rejoined on that day
 
 
-# What each department fills in when it approves (S, 2026-12-11). HR: the dates around the leave and the company
-# ticket; Finance: liabilities and the passport. Date of departure and arrival are HR's, not Finance's.
+# What each department fills in when it approves (S, 2026-12-11). HR: the dates around the leave, the company ticket
+# and the passport (S, 2026-12-25: the passport is HR's, not Finance's); Finance: liabilities only.
 STEP_FIELDS: dict[str, tuple[str, ...]] = {
     "hod": (),
     "manager": (),
-    "hr": ("last_working_date", "rejoining_date", "departure_date", "arrival_date", "ticket_provided", "ticket_note"),
-    "finance": ("liabilities_outstanding", "liabilities_note", "passport_released_on", "passport_collected_on"),
+    "hr": (
+        "last_working_date",
+        "rejoining_date",
+        "departure_date",
+        "arrival_date",
+        "ticket_provided",
+        "ticket_note",
+        "passport_released_on",
+        "passport_collected_on",
+    ),
+    "finance": ("liabilities_outstanding", "liabilities_note"),
 }
 # Must be answered when the step approves. The rest may stay empty and be filled later (a reminder shows).
 STEP_REQUIRED: dict[str, tuple[str, ...]] = {"hr": ("ticket_provided",), "finance": ("liabilities_outstanding",)}
-STEP_REQUIRED_LABEL = {
-    "ticket_provided": "Say whether a company ticket is given.",
-    "liabilities_outstanding": "Say whether any liabilities are outstanding.",
+# Must be filled on every leave form, by HR, a head of department or the employee (S, 2026-12-25).
+FORM_REQUIRED_LABEL = {
+    "leave_salary_requested": "Choose Yes or No for the leave salary request.",
+    "supervisor_name": "Fill in the name of the manager or supervisor.",
 }
+STEP_REQUIRED_LABEL = {
+    "ticket_provided": "Fill in the ticket for this leave first: company ticket or personal.",
+    "liabilities_outstanding": "Answer first whether any liabilities are outstanding: yes or no.",
+}
+
+
+def form_missing(form: Mapping[str, Any]) -> dict[str, str]:
+    """What is still empty of the fields every leave form needs: field -> what to do. Only fields in `form` count."""
+
+    def empty(v: Any) -> bool:
+        return v is None or (isinstance(v, str) and not v.strip())
+
+    return {k: text for k, text in FORM_REQUIRED_LABEL.items() if k in form and empty(form[k])}
 
 
 def back_from_leave(end: date | None, today: date) -> bool:
@@ -566,14 +590,14 @@ def follow_ups(
     start: date,
     today: date,
 ) -> list[str]:
-    """What the department still has to fill on an approved leave. HR: date of rejoining once the person should be
-    back (and the last working date once the leave started). Finance: passport collected once they are back."""
+    """What the department still has to fill on an approved leave. HR: date of rejoining and passport collected once
+    the person should be back (and the last working date once the leave started). Finance: nothing."""
     out: list[str] = []
     if step == "hr":
         if last_working is None and today >= start:
             out.append("Last working date")
         if rejoining is None and back_from_leave(end, today):
             out.append("Date of rejoining")
-    if step == "finance" and released is not None and collected is None and back_from_leave(end, today):
-        out.append("Passport collected")
+        if released is not None and collected is None and back_from_leave(end, today):
+            out.append("Passport collected")
     return out

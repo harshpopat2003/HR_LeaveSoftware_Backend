@@ -11,11 +11,11 @@ from app import schemas as S
 from app.api.assets import _asset, _asset_out, _label, _move, _move_out, _pending
 from app.api.leaves import list_leave_types
 from app.db import get_db
-from app.deps import Principal, require
+from app.deps import Principal, current_principal, require
 from app.errors import conflict, invalid, not_found
 from app.models import Asset, AssetCategory, AssetMovement, Employee, LeaveRequest
 from app.rules import leave_rules as R
-from app.services import asset_files, audit, notify, present, refs
+from app.services import asset_files, audit, notify, people, present, refs
 from app.services import employees as emp_svc
 from app.services import leaves as leave_svc
 from app.services.rules import RulesCache, for_company
@@ -182,6 +182,17 @@ def colleagues(p: Principal = Depends(require("self.view")), db: Session = Depen
     ]
 
 
+@router.get("/people", response_model=list[S.Colleague])
+def find_people(p: Principal = Depends(current_principal), db: Session = Depends(get_db)) -> list[S.Colleague]:
+    """S, 2026-12-25: the name search for the manager / supervisor on every leave form. Name, number and designation
+    only, for a login with "Find people by name only" (all employees) or "See employees"."""
+    found, visas = people.findable(db, p)
+    return [S.Colleague(id=x.id, emp_no=x.emp_no, name=x.full_name, designation=x.designation) for x in found] + [
+        S.Colleague(id=v.id, emp_no=v.code, name=v.full_name, designation=v.designation, kind="visit_visa")
+        for v in visas
+    ]
+
+
 def _as_leave(e: Employee, body: S.SelfLeaveIn) -> S.LeaveIn:
     return S.LeaveIn(employee_id=e.id, **body.model_dump())
 
@@ -221,6 +232,7 @@ def apply_for_leave(
     )
     if notice:
         raise invalid(notice, {"field": "startDate"})
+    leave_svc.check_required(body.model_dump())
     leave_svc.check_cover(db, e, body.alternate_employee_id, body.alternate_visit_visa_id)
     lv, warnings = leave_svc.create(db, p, e, _as_leave(e, body))
     notify.leave_waits(db, lv, leave_svc.open_steps(db, lv))

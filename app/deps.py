@@ -104,6 +104,7 @@ def current_principal(
         raise AppError(403, "password_change_required", "Choose your own password first.")
     p = principal_for(user)
     request.state.principal = p
+    request.state.user_id = user.id  # for the log after the request, when the user itself can no longer be read
     return p
 
 

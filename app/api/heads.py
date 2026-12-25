@@ -19,6 +19,7 @@ from app.db import get_db
 from app.deps import Principal, require, scope, visit_check
 from app.errors import conflict, invalid, not_found
 from app.models import Company, Employee, LeaveRequest, VisitVisa
+from app.rules import leave_rules as R
 from app.services import audit, facts, heads, notify, present
 from app.services import employees as emp_svc
 from app.services import leaves as leave_svc
@@ -284,6 +285,7 @@ def team_leave_form(
     t = clock.today()
     rules = RulesCache(db)
     b = facts.load(db, [e.id], tickets=False)[e.id]
+    last, _ = emp_svc.last_and_next_leave(b, t)
     rows = db.scalars(
         select(Employee)
         .where(Employee.company_id == e.company_id, Employee.status == "active", Employee.id != e.id)
@@ -292,6 +294,9 @@ def team_leave_form(
     return S.TeamLeaveForm(
         person=_person(e),
         joining_date=e.joining_date,
+        last_leave=present.leave_brief(last, R.leave_days(last.start, last.end, rules.get(e.company_id)))
+        if last
+        else None,
         balances=[present.balance_out(x) for x in facts.balances(e, b, t, rules)],
         leave_types=list_leave_types(False, p, db),
         colleagues=[S.Colleague(id=x.id, emp_no=x.emp_no, name=x.full_name, designation=x.designation) for x in rows]
@@ -328,6 +333,7 @@ def record_team_leave(
         raise conflict("Only active employees can have leave recorded here. Ask HR.")
     if body.end_date < body.start_date:
         raise invalid("The last day is before the first day.", {"field": "endDate"})
+    leave_svc.check_required(body.model_dump())
     leave_svc.check_cover(db, e, body.alternate_employee_id, body.alternate_visit_visa_id)
     lv, warnings = leave_svc.create(db, p, e, S.LeaveIn(**body.model_dump()))
     # already there when they are on leave themselves (passed over)

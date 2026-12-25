@@ -94,12 +94,11 @@ def create_app() -> FastAPI:
         try:
             response = await call_next(request)
             if request.url.path.startswith(API_PREFIX):
-                principal = getattr(state, "principal", None)
                 await run_in_threadpool(
                     _after_request,
                     request,
                     response.status_code,
-                    principal.id if principal else None,
+                    getattr(state, "user_id", None),
                     bool(log_rows),
                 )
         finally:

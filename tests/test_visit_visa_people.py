@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Role
 from app.seed import seed_employee_login
+from tests.conftest import LEAVE_FORM
 
 API = "/api/v1"
 
@@ -54,7 +55,8 @@ def test_visit_visa_person_as_alternate_staff(client: TestClient, db: Session, a
     cols = client.get(f"{API}/self/colleagues", headers=h).json()
     pick = next(c for c in cols if c["kind"] == "visit_visa" and c["id"] == v["id"])
     assert pick["empNo"] == v["code"]
-    body = {"leaveType": "emergency", "startDate": "2030-03-02", "endDate": "2030-03-04", "contactHome": "+91 98",
+    body = {**LEAVE_FORM,
+            "leaveType": "emergency", "startDate": "2030-03-02", "endDate": "2030-03-04", "contactHome": "+91 98",
             "alternateVisitVisaId": v["id"]}  # fmt: skip
     r = client.post(f"{API}/self/leaves", json=body, headers=h)
     assert r.status_code == 201, r.text
@@ -64,7 +66,8 @@ def test_visit_visa_person_as_alternate_staff(client: TestClient, db: Session, a
     both = body | {"startDate": "2030-05-02", "endDate": "2030-05-03", "alternateEmployeeId": emp("SPE156").id}
     assert client.post(f"{API}/self/leaves", json=both, headers=h).status_code == 422
     # HR's form takes a visit visa person too
-    hr = {"employeeId": me_emp.id, "leaveType": "emergency", "startDate": "2030-06-02", "endDate": "2030-06-03",
+    hr = {"employeeId": me_emp.id, **LEAVE_FORM,
+            "leaveType": "emergency", "startDate": "2030-06-02", "endDate": "2030-06-03",
           "alternateVisitVisaId": v["id"]}  # fmt: skip
     r = client.post(f"{API}/leaves", json=hr, headers=as_hr)
     assert r.status_code == 201, r.text

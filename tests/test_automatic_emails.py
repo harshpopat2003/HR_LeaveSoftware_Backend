@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.email_templates import Email
 from app.models import EmailQueue, Employee, EmployeeDocument, LeaveRequest, LeaveType, Role, User, VisitVisa
 from app.services import mailer, notify, outbox
+from tests.conftest import LEAVE_FORM
 from tests.test_heads import FIN_OK, HR_OK, _free_employees, _leave, _make_head
 
 API = "/api/v1"
@@ -87,7 +88,7 @@ def test_head_of_department_first(client: TestClient, db: Session, people, as_hr
     assert client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={}, headers=hh).status_code == 200
     assert [x[1] for x in _queued(db)] == ["hr", "finance"]
     # recorded by the head: their approval is in it, so it goes straight on
-    body = {"employeeId": member.id, "leaveType": "annual", "startDate": _days(80), "endDate": _days(81)}
+    body = {"employeeId": member.id, **LEAVE_FORM, "leaveType": "annual", "startDate": _days(80), "endDate": _days(81)}
     r = client.post(f"{API}/self/team/leaves", json=body | {"contactHome": "+91 1"}, headers=hh)
     assert r.status_code == 201, r.text
     assert [x[1] for x in _queued(db)] == ["hr", "finance"]
@@ -141,7 +142,7 @@ def test_several_heads_are_each_asked(client: TestClient, db: Session, people, a
     assert m is not None and "The heads of department have approved." in m.text
     assert [x[1] for x in _queued(db)] == ["hr", "finance"]
     # recorded by one head: the other one is asked
-    body = {"employeeId": member.id, "leaveType": "annual", "startDate": _days(80), "endDate": _days(81)}
+    body = {"employeeId": member.id, **LEAVE_FORM, "leaveType": "annual", "startDate": _days(80), "endDate": _days(81)}
     r = client.post(f"{API}/self/team/leaves", json=body | {"contactHome": "+91 1"}, headers=ha)
     assert r.status_code == 201, r.text
     assert _queued(db) == [("leave_step", "hod", "b@sabin.test")]

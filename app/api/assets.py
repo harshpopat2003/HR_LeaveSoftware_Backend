@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app import clock
 from app import schemas as S
 from app.db import get_db
-from app.deps import Principal, current_principal, require, scope, visit_check
+from app.deps import Principal, current_principal, require, visit_check
 from app.errors import conflict, forbidden, invalid, not_found
 from app.models import (
     VISIT_ACTIVE,
@@ -31,7 +31,7 @@ from app.models import (
     VisitVisa,
 )
 from app.rules import file_rules as F
-from app.services import asset_files, asset_scope, audit, employees, refs, visas
+from app.services import asset_files, asset_scope, audit, employees, people, refs, visas
 
 router = APIRouter(tags=["assets"])
 
@@ -346,22 +346,9 @@ def asset_people(p: Principal = Depends(require("assets.manage")), db: Session =
     """S, 2026-12-22: who an asset can be given or transferred to, by name and number only, for someone who gives out
     assets but may not see employee details (permission assets.people). Active employees in the person's companies,
     then the people on the visit visa list (not those being cancelled)."""
-    if not (p.can("assets.people") or p.can("employees.view")):
-        raise forbidden()
-    q = select(Employee).where(Employee.status == "active")
-    mine = scope(p, None)
-    if mine is not None:
-        q = mine.on(q)
-    out = [x for x in (_person(e) for e in db.scalars(q.order_by(Employee.emp_no))) if x]
-    visas = db.scalars(
-        select(VisitVisa)
-        .where(VisitVisa.stage.in_(VISIT_ACTIVE), VisitVisa.cancel_waiting.is_(None))
-        .order_by(VisitVisa.code)
-    )
-    ok = visit_check(db, p)
-    return out + [
-        S.PersonRef(id=v.id, ref=v.ref, emp_no=v.code, name=v.full_name, kind="visit_visa") for v in visas if ok(v)
-    ]
+    found, visas = people.findable(db, p)
+    out = [x for x in (_person(e) for e in found) if x]
+    return out + [S.PersonRef(id=v.id, ref=v.ref, emp_no=v.code, name=v.full_name, kind="visit_visa") for v in visas]
 
 
 @router.get("/asset-categories/approver-options", response_model=list[S.ApproverOption])

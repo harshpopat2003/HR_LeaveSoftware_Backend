@@ -78,6 +78,7 @@ PERMISSIONS = [
     ("dashboard.view", "View dashboard", "Dashboard"),
     ("employees.view", "View employees and search", "Employees"),
     ("employees.edit", "Add and edit employees", "Employees"),
+    ("assets.people", "Find people by name or number only: on the leave form, or to give them an asset", "Employees"),
     ("leaves.view", "View leaves", "Leave"),
     ("leaves.edit", "Add and edit leaves", "Leave"),
     ("leaves.stand_in", "Approve leave in the place of someone else", "Leave"),
@@ -94,7 +95,6 @@ PERMISSIONS = [
     ("assets.approve", "Approve asset returns and transfers", "Assets"),
     ("assets.history", "See the full history of an asset", "Assets"),
     ("assets.documents", "Renew asset documents (Mulkiya, insurance) with the new date and scan", "Assets"),
-    ("assets.people", "Find people by name or number to give them an asset (sees nothing else about them)", "Assets"),
     ("files.view", "Open employee and visit visa document folders", "Documents"),
     ("files.upload", "Upload, replace and remove documents", "Documents"),
     ("files.private", "Open private documents", "Documents"),
@@ -236,7 +236,7 @@ ROLES.append(
         "employee",
         "Employee",
         "An employee's own login: sees only their own details and assets, and can ask to hand back an asset.",
-        ["self.view"],
+        ["self.view", "assets.people"],
     )
 )
 
@@ -259,7 +259,7 @@ ROLES.append(
         "head_of_department",
         "Head of department",
         "An employee's own login that also approves first, and records, leave for the employees they head.",
-        ["self.view", "team.leaves"],
+        ["self.view", "team.leaves", "assets.people"],
     )
 )
 

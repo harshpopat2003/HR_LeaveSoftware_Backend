@@ -754,6 +754,11 @@ class SelfOverview(Camel):
     can_apply: bool  # only an active employee can apply
 
 
+class LeaveSaveIn(LeaveIn):
+    # S, 2026-12-25: the approver's own approval, given while saving. Saved together or not at all.
+    decision: Literal["approved", "rejected"] | None = None
+
+
 class LeavePreviewIn(LeaveIn):
     exclude_id: int | None = None
 
@@ -783,6 +788,10 @@ class LeavePatch(CamelIn):
     arrival_date: date | None = None
     passport_released_on: date | None = None
     passport_collected_on: date | None = None
+
+
+class LeaveSavePatch(LeavePatch):
+    decision: Literal["approved", "rejected"] | None = None
 
 
 class StepPartIn(CamelIn):
@@ -919,6 +928,7 @@ class TeamOut(Camel):
 class TeamLeaveForm(Camel):
     person: TeamPerson
     joining_date: date
+    last_leave: LeaveBrief | None  # S, 2026-12-25: shown while the leave is recorded
     balances: list[BalanceOut]
     leave_types: list[LeaveTypeOut]
     colleagues: list[Colleague]

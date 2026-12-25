@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from pydantic.alias_generators import to_camel
 from sqlalchemy import Select, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -105,6 +106,13 @@ def _check_form(db: Session, e: Employee, f: dict[str, Any]) -> None:
         raise invalid("The passport is collected before it was released.", {"field": "passportCollectedOn"})
 
 
+def check_required(form: dict[str, Any]) -> None:
+    """The fields that must be filled on every leave form (R.FORM_REQUIRED_LABEL)."""
+    missing = R.form_missing(form)
+    if missing:
+        raise invalid(" ".join(missing.values()), {"field": to_camel(next(iter(missing)))})
+
+
 def create(db: Session, p: Principal, e: Employee, body: S.LeaveIn) -> tuple[LeaveRequest, list[str]]:
     _check_form(db, e, body.model_dump())
     lt = leave_type(db, body.leave_type)
@@ -188,7 +196,7 @@ def sync_ticket(db: Session, p: Principal, lv: LeaveRequest) -> None:
 
 
 def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> tuple[LeaveRequest, list[str]]:
-    changes = body.model_dump(exclude_unset=True)
+    changes = body.model_dump(exclude_unset=True, exclude={"decision"})
     _check_form(db, lv.employee, {k: changes.get(k, getattr(lv, k)) for k in FORM_FIELDS})
     if lv.status == "approved" and changes and set(changes) <= LATER_FIELDS:
         # HR records the company ticket and the later parts of the form at any time, also after approval.
@@ -216,6 +224,8 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
     for k in ("leave_type", "start_date"):
         if k in changes and changes[k] is None:
             raise invalid(f"{k} cannot be empty.", {"field": k})
+    if lv.status == "pending":
+        check_required(changes)  # what the form sends must be filled; an approved leave from before stays as it is
     before = audit.snap(lv)
     lt = leave_type(db, changes["leave_type"]) if "leave_type" in changes else lv.leave_type
     start = changes.get("start_date", lv.start_date)
@@ -487,6 +497,21 @@ def reject(db: Session, p: Principal, lv: LeaveRequest, note: str, step: str | N
         raise invalid("Give a reason for rejecting.", {"field": "note"})
     _lock_pending(db, lv)
     return _sign(db, p, lv, _steps(db, p, lv, step), "rejected", note)
+
+
+def decide_with_save(db: Session, p: Principal, lv: LeaveRequest, decision: str) -> LeaveRequest:
+    """Approve or reject on the leave form itself, in the same save (S, 2026-12-25): when the approval cannot be given
+    yet, for example without the ticket answer, the leave is not saved either."""
+    if not p.approves_leave:
+        raise forbidden("Only the people who approve leave can do this.")
+    if not signable_steps(db, p, lv) and "hod" in open_steps(db, lv):
+        raise conflict(
+            "The head of department approves this leave first. Set Approval to Pending approval and save; it comes to "
+            "you after that."
+        )
+    if decision == "rejected":
+        return reject(db, p, lv, lv.reason or "Rejected when recorded")
+    return approve(db, p, lv, "")
 
 
 def update_part(db: Session, p: Principal, lv: LeaveRequest, step: str, body: S.StepPartIn) -> LeaveRequest:

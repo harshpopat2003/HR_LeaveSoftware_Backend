@@ -102,6 +102,10 @@ STEP_ANSWERS: dict[str, dict[str, object]] = {
 }
 
 
+# the fields every leave form needs (S, 2026-12-25)
+LEAVE_FORM = {"leaveSalaryRequested": False, "supervisorName": "Ravi"}
+
+
 def approve_all(client, db: Session, leave_id: int, note: str = ""):  # type: ignore[no-untyped-def]
     """HR and Finance, then the Manager approve the leave; returns the last answer (the leave is then approved)."""
     r = None

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app import clock
 from app.models import Employee, LeaveRequest, LeaveType, Role, User
 from app.seed import seed_employee_login, seed_head
+from tests.conftest import LEAVE_FORM
 
 API = "/api/v1"
 HR_OK = {"ticketProvided": False}
@@ -39,7 +40,7 @@ def _make_head(db: Session, e: Employee) -> str:
 
 
 def _leave(client: TestClient, h: dict[str, str], e: Employee, start: str, end: str) -> dict:
-    body = {"employeeId": e.id, "leaveType": "annual", "startDate": start, "endDate": end}
+    body = {"employeeId": e.id, **LEAVE_FORM, "leaveType": "annual", "startDate": start, "endDate": end}
     r = client.post(f"{API}/leaves", json=body, headers=h)
     assert r.status_code == 201, r.text
     return r.json()["leave"]
@@ -95,7 +96,7 @@ def test_head_records_leave_approved_by_them(client: TestClient, db: Session, as
     assert form["person"]["empNo"] == member.emp_no and form["balances"] and form["leaveTypes"]
     t = clock.today()
     body = {
-        "employeeId": member.id, "leaveType": "annual", "startDate": (t + timedelta(days=20)).isoformat(),
+        "employeeId": member.id, **LEAVE_FORM, "leaveType": "annual", "startDate": (t + timedelta(days=20)).isoformat(),
         "endDate": (t + timedelta(days=22)).isoformat(), "contactHome": "+91 1",
     }  # fmt: skip
     assert client.post(f"{API}/self/team/leaves/preview", json=body, headers=hh).json()["days"] == 3
@@ -104,6 +105,19 @@ def test_head_records_leave_approved_by_them(client: TestClient, db: Session, as
     steps = {x["step"]: x["status"] for x in r.json()["leave"]["approvals"]}
     assert steps == {"hod": "approved", "hr": "waiting", "finance": "waiting", "manager": "waiting"}
     assert client.post(f"{API}/self/team/leaves", json=body | {"employeeId": head.id}, headers=hh).status_code == 404
+
+
+def test_head_sees_the_last_leave(client: TestClient, db: Session, headers_for) -> None:  # type: ignore[no-untyped-def]
+    """S, 2026-12-25: while recording a leave, when the person joined and their last leave with its days."""
+    head, member = _free_employees(db, 2)
+    h = headers_for(_make_head(db, head))
+    member.heads = [head]
+    _away(db, member, -9, -5)
+    db.flush()
+    form = client.get(f"{API}/self/team/{member.id}/form", headers=h).json()
+    assert form["joiningDate"] == member.joining_date.isoformat()
+    last = form["lastLeave"]
+    assert (last["startDate"], last["endDate"], last["days"]) == (_in(-9), _in(-5), 5)
 
 
 def test_head_on_leave_is_skipped(client: TestClient, db: Session, as_hr, headers_for) -> None:  # type: ignore[no-untyped-def]
@@ -267,7 +281,8 @@ def test_head_records_and_the_other_head_approves(client: TestClient, db: Sessio
     member.heads = [a, b]
     db.flush()
     body = {
-        "employeeId": member.id, "leaveType": "annual", "startDate": _in(20), "endDate": _in(22), "contactHome": "1",
+        "employeeId": member.id, **LEAVE_FORM,
+            "leaveType": "annual", "startDate": _in(20), "endDate": _in(22), "contactHome": "1",
     }  # fmt: skip
     r = client.post(f"{API}/self/team/leaves", json=body, headers=ha)
     assert r.status_code == 201, r.text

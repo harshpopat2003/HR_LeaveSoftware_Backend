@@ -2,12 +2,14 @@ from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import AuditLog, LeaveRequest, LeaveType
-from tests.conftest import STEP_ANSWERS, _headers, approve_all
+from app.db import get_db
+from app.main import app
+from app.models import AuditLog, EmailQueue, LeaveRequest, LeaveType, User
+from tests.conftest import LEAVE_FORM, STEP_ANSWERS, _headers, approve_all
 
 
 def _leave(db: Session, emp_no: str, status: str = "pending") -> LeaveRequest:
@@ -27,25 +29,49 @@ def test_preview(client: TestClient, as_hr: dict[str, str], emp) -> None:
     e = emp("SPE156")
     ok = client.post(
         "/api/v1/leaves/preview",
-        json={"employeeId": e.id, "leaveType": "annual", "startDate": "2027-01-04", "endDate": "2027-01-08"},
+        json={
+            "employeeId": e.id,
+            **LEAVE_FORM,
+            "leaveType": "annual",
+            "startDate": "2027-01-04",
+            "endDate": "2027-01-08",
+        },
         headers=as_hr,
     )
     assert ok.json() == {"ok": True, "errors": [], "warnings": [], "days": 5}
     long = client.post(
         "/api/v1/leaves/preview",
-        json={"employeeId": e.id, "leaveType": "emergency", "startDate": "2027-01-04", "endDate": "2027-01-20"},
+        json={
+            "employeeId": e.id,
+            **LEAVE_FORM,
+            "leaveType": "emergency",
+            "startDate": "2027-01-04",
+            "endDate": "2027-01-20",
+        },
         headers=as_hr,
     )
     assert long.json()["ok"] is True and long.json()["warnings"] == []  # emergency leave has no limit
     bad = client.post(
         "/api/v1/leaves/preview",
-        json={"employeeId": e.id, "leaveType": "annual", "startDate": "2027-01-08", "endDate": "2027-01-04"},
+        json={
+            "employeeId": e.id,
+            **LEAVE_FORM,
+            "leaveType": "annual",
+            "startDate": "2027-01-08",
+            "endDate": "2027-01-04",
+        },
         headers=as_hr,
     )
     assert bad.json()["ok"] is False
     unknown = client.post(
         "/api/v1/leaves/preview",
-        json={"employeeId": e.id, "leaveType": "holiday", "startDate": "2027-01-04", "endDate": "2027-01-04"},
+        json={
+            "employeeId": e.id,
+            **LEAVE_FORM,
+            "leaveType": "holiday",
+            "startDate": "2027-01-04",
+            "endDate": "2027-01-04",
+        },
         headers=as_hr,
     )
     assert unknown.status_code == 422
@@ -59,6 +85,7 @@ def test_create_edit_approve_flow(
         "/api/v1/leaves",
         json={
             "employeeId": e.id,
+            **LEAVE_FORM,
             "leaveType": "annual",
             "startDate": "2027-01-04",
             "endDate": "2027-01-08",
@@ -126,13 +153,25 @@ def test_overlap_is_refused(client: TestClient, as_hr: dict[str, str], emp) -> N
     e = emp("SPW033")  # pending annual 2026-12-15 to 2027-02-12
     r = client.post(
         "/api/v1/leaves",
-        json={"employeeId": e.id, "leaveType": "emergency", "startDate": "2027-01-01", "endDate": "2027-01-02"},
+        json={
+            "employeeId": e.id,
+            **LEAVE_FORM,
+            "leaveType": "emergency",
+            "startDate": "2027-01-01",
+            "endDate": "2027-01-02",
+        },
         headers=as_hr,
     )
     assert r.status_code == 422 and "Overlaps" in r.json()["error"]["message"]
     before_joining = client.post(
         "/api/v1/leaves",
-        json={"employeeId": e.id, "leaveType": "other", "startDate": "2010-01-01", "endDate": "2010-01-02"},
+        json={
+            "employeeId": e.id,
+            **LEAVE_FORM,
+            "leaveType": "other",
+            "startDate": "2010-01-01",
+            "endDate": "2010-01-02",
+        },
         headers=as_hr,
     )
     assert before_joining.status_code == 422
@@ -304,7 +343,13 @@ def test_leave_for_employee_who_left(client: TestClient, as_hr: dict[str, str], 
     client.patch(f"/api/v1/employees/{e.id}", json={"status": "left", "leavingDate": "2026-12-31"}, headers=as_hr)
     r = client.post(
         "/api/v1/leaves/preview",
-        json={"employeeId": e.id, "leaveType": "annual", "startDate": "2026-12-30", "endDate": "2027-01-02"},
+        json={
+            "employeeId": e.id,
+            **LEAVE_FORM,
+            "leaveType": "annual",
+            "startDate": "2026-12-30",
+            "endDate": "2027-01-02",
+        },
         headers=as_hr,
     )
     body = r.json()
@@ -318,7 +363,7 @@ def test_race_between_two_requests_returns_409(client: TestClient, as_hr: dict[s
 
     e = emp("SPW033")  # pending annual 2026-12-15 to 2027-02-12
     monkeypatch.setattr(svc, "validate", lambda *a, **k: R.Validation(True, [], [], 2))
-    body = {"employeeId": e.id, "leaveType": "other", "startDate": "2027-01-01", "endDate": "2027-01-02"}
+    body = {"employeeId": e.id, **LEAVE_FORM, "leaveType": "other", "startDate": "2027-01-01", "endDate": "2027-01-02"}
     r = client.post("/api/v1/leaves", json=body, headers=as_hr)
     assert r.status_code == 409 and "overlaps" in r.json()["error"]["message"]
 
@@ -344,7 +389,7 @@ def test_leave_without_return_date(
     busy = select(LeaveRequest.employee_id).where(LeaveRequest.end_date >= date(2026, 10, 1))
     e = db.scalar(select(Employee).where(Employee.status == "active", Employee.id.not_in(busy)).limit(1))
     assert e is not None
-    body = {"employeeId": e.id, "leaveType": "annual", "startDate": "2026-11-23"}
+    body = {"employeeId": e.id, **LEAVE_FORM, "leaveType": "annual", "startDate": "2026-11-23"}
     pre = client.post("/api/v1/leaves/preview", json=body, headers=as_hr).json()
     assert pre["ok"] is True and pre["days"] == 5  # 23 to 27 Nov (today) so far
     r = client.post("/api/v1/leaves", json=body, headers=as_hr)
@@ -368,7 +413,7 @@ def test_leave_without_return_date(
     assert other is not None
     before = client.post(
         "/api/v1/leaves/preview",
-        json={"employeeId": other.id, "leaveType": "annual", "startDate": "2026-11-30"},
+        json={"employeeId": other.id, **LEAVE_FORM, "leaveType": "annual", "startDate": "2026-11-30"},
         headers=as_hr,
     ).json()
     assert before["ok"] is False and "Give a return date" in before["errors"][0]
@@ -401,7 +446,13 @@ def test_company_ticket_on_leave(
     db.flush()
     r = client.post(
         "/api/v1/leaves",
-        json={"employeeId": e.id, "leaveType": "annual", "startDate": "2026-03-02", "endDate": "2026-03-20"},
+        json={
+            "employeeId": e.id,
+            **LEAVE_FORM,
+            "leaveType": "annual",
+            "startDate": "2026-03-02",
+            "endDate": "2026-03-20",
+        },
         headers=as_hr,
     )
     assert r.status_code == 201, r.text
@@ -444,6 +495,7 @@ def test_ticket_not_recorded_for_ineligible(client: TestClient, as_hr: dict[str,
         "/api/v1/leaves",
         json={
             "employeeId": e.id,
+            **LEAVE_FORM,
             "leaveType": "annual",
             "startDate": "2026-03-02",
             "endDate": "2026-03-06",
@@ -463,6 +515,7 @@ def test_leave_form_fields(
     e, alt = emp("SPE156"), emp("SPE157")
     body = {
         "employeeId": e.id,
+        **LEAVE_FORM,
         "leaveType": "sick",
         "startDate": "2027-02-01",
         "endDate": "2027-02-03",
@@ -510,7 +563,7 @@ def test_three_step_approval(
 ) -> None:
     """HR, Finance and then the Manager approve (S, 2026-12-11/12). One rejection rejects; new dates start again."""
     e = emp("SPE156")
-    body = {"employeeId": e.id, "leaveType": "annual", "startDate": "2027-03-01", "endDate": "2027-03-05"}
+    body = {"employeeId": e.id, **LEAVE_FORM, "leaveType": "annual", "startDate": "2027-03-01", "endDate": "2027-03-05"}
     lv = client.post("/api/v1/leaves", json=body, headers=as_hr).json()["leave"]
     assert [x["status"] for x in lv["approvals"]] == ["waiting", "waiting", "waiting"]
     url = f"/api/v1/leaves/{lv['id']}"
@@ -561,7 +614,13 @@ def test_each_login_signs_only_its_own_step(
     e = emp("SPE156")
     lv = client.post(
         "/api/v1/leaves",
-        json={"employeeId": e.id, "leaveType": "annual", "startDate": "2027-05-03", "endDate": "2027-05-04"},
+        json={
+            "employeeId": e.id,
+            **LEAVE_FORM,
+            "leaveType": "annual",
+            "startDate": "2027-05-03",
+            "endDate": "2027-05-04",
+        },
         headers=as_hr,
     ).json()["leave"]
     url = f"/api/v1/leaves/{lv['id']}"
@@ -592,11 +651,18 @@ def test_hr_and_finance_fill_their_parts(
     client: TestClient, as_hr: dict[str, str], emp, db: Session, headers_for
 ) -> None:
     """HR gives the ticket and dates when approving; the date of rejoining can wait (a reminder shows once the
-    person should be back). Finance gives liabilities and passport; passport collected comes later."""
+    person should be back), and the passport (S, 2026-12-25); passport collected comes later. Finance gives only the
+    liabilities."""
     e = emp("SPE156")
     lv = client.post(
         "/api/v1/leaves",
-        json={"employeeId": e.id, "leaveType": "annual", "startDate": "2026-11-01", "endDate": "2026-11-05"},
+        json={
+            "employeeId": e.id,
+            **LEAVE_FORM,
+            "leaveType": "annual",
+            "startDate": "2026-11-01",
+            "endDate": "2026-11-05",
+        },
         headers=as_hr,
     ).json()["leave"]
     url = f"/api/v1/leaves/{lv['id']}"
@@ -608,6 +674,7 @@ def test_hr_and_finance_fill_their_parts(
             "ticketProvided": False,
             "ticketNote": "Own ticket",
             "lastWorkingDate": "2026-10-31",
+            "passportReleasedOn": "2026-10-31",
             "liabilitiesOutstanding": True,
         },
         headers=as_hr,
@@ -618,25 +685,108 @@ def test_hr_and_finance_fill_their_parts(
     assert bad.status_code == 422
     r = client.post(
         url + "/approve",
-        json={"step": "finance", "liabilitiesOutstanding": False, "passportReleasedOn": "2026-10-31"},
+        json={"step": "finance", "liabilitiesOutstanding": False, "passportCollectedOn": "2026-11-01"},
         headers=fin,
     ).json()
     assert r["status"] == "pending"
+    assert r["passportReleasedOn"] == "2026-10-31" and r["passportCollectedOn"] is None  # the passport is HR's
     r = client.post(url + "/approve", json={"step": "manager"}, headers=headers_for("manager")).json()
     assert r["status"] == "approved"
     assert client.get(url, headers=fin).json()["myParts"] == ["finance"]
-    # reminders: the leave ended, so HR fills the date of rejoining and Finance the passport collected date
+    # reminders: the leave ended, so HR fills the date of rejoining and the passport collected date
     hr_due = client.get("/api/v1/approvals/follow-ups", headers=as_hr).json()
-    assert any(x["leave"]["id"] == lv["id"] and x["missing"] == ["Date of rejoining"] for x in hr_due)
-    fin_due = client.get("/api/v1/approvals/follow-ups", headers=fin).json()
-    assert any(x["leave"]["id"] == lv["id"] and x["missing"] == ["Passport collected"] for x in fin_due)
+    assert any(
+        x["leave"]["id"] == lv["id"] and x["missing"] == ["Date of rejoining", "Passport collected"] for x in hr_due
+    )
     # Finance cannot fill HR's part
     assert client.patch(url + "/parts/hr", json={"rejoiningDate": "2026-11-06"}, headers=fin).status_code == 403
     assert client.patch(url + "/parts/hr", json={"rejoiningDate": "2026-10-30"}, headers=as_hr).status_code == 422
     assert client.patch(url + "/parts/hr", json={"rejoiningDate": "2026-11-06"}, headers=as_hr).status_code == 200
-    ok = client.patch(url + "/parts/finance", json={"passportCollectedOn": "2026-11-06"}, headers=fin)
+    ok = client.patch(url + "/parts/hr", json={"passportCollectedOn": "2026-11-06"}, headers=as_hr)
     assert ok.status_code == 200 and ok.json()["passportCollectedOn"] == "2026-11-06"
     assert not any(
         x["leave"]["id"] == lv["id"] for x in client.get("/api/v1/approvals/follow-ups", headers=as_hr).json()
     )
     assert not any(x["leave"]["id"] == lv["id"] for x in client.get("/api/v1/approvals/follow-ups", headers=fin).json())
+
+
+def test_saved_with_the_approval_or_not_at_all(
+    client: TestClient, as_hr: dict[str, str], as_manager: dict[str, str], emp, db: Session
+) -> None:
+    """S, 2026-12-25: HR recorded a leave with "Approve (my part)" and forgot the ticket. The leave was saved, the
+    approval was not, and the next try was refused as an overlap with it."""
+    e = emp("SPE156")
+    body = {"employeeId": e.id, **LEAVE_FORM, "leaveType": "annual", "startDate": "2027-01-20", "endDate": "2027-01-29"}
+    db.commit()
+
+    def saved() -> int:
+        rows = db.scalars(select(LeaveRequest).where(LeaveRequest.employee_id == e.id)).unique().all()
+        return sum(x.start_date.isoformat() == "2027-01-20" for x in rows)
+
+    def own_session():  # type: ignore[no-untyped-def]
+        """Like the running app: one session per request, closed at the end."""
+        with Session(bind=db.connection(), join_transaction_mode="create_savepoint", autoflush=False) as s:
+            yield s
+
+    shared = app.dependency_overrides[get_db]
+    app.dependency_overrides[get_db] = own_session
+    r = client.post("/api/v1/leaves", json=body | {"decision": "approved"}, headers=as_hr)
+    app.dependency_overrides[get_db] = shared
+    assert r.status_code == 422 and "ticket" in r.json()["error"]["message"]
+    assert saved() == 0
+    mails = select(func.count()).select_from(EmailQueue)
+    before = db.scalar(mails)
+    full = body | {"decision": "approved", "ticketProvided": True, "passportReleasedOn": "2027-01-19"}
+    r = client.post("/api/v1/leaves", json=full, headers=as_hr)
+    assert r.status_code == 201, r.text
+    lv = r.json()["leave"]
+    assert {a["step"]: a["status"] for a in lv["approvals"]} == {
+        "hr": "approved", "finance": "waiting", "manager": "waiting"
+    }  # fmt: skip
+    assert saved() == 1 and lv["passportReleasedOn"] == "2027-01-19"
+    steps = db.scalars(select(EmailQueue.step).where(EmailQueue.leave_id == lv["id"])).all()
+    assert set(steps) == {"finance"} and db.scalar(mails) == (before or 0) + len(steps)  # HR is not asked again
+
+    # changing a waiting leave: the same, all or nothing
+    url = f"/api/v1/leaves/{lv['id']}"
+    r = client.patch(url, json={"endDate": "2027-01-30", "ticketProvided": None, "decision": "approved"}, headers=as_hr)
+    assert r.status_code == 422
+    assert client.get(url, headers=as_hr).json()["endDate"] == "2027-01-29"
+    r = client.patch(url, json={"endDate": "2027-01-30", "decision": "approved"}, headers=as_hr)
+    assert r.status_code == 200 and r.json()["leave"]["approvals"][0]["status"] == "approved"
+
+    # someone who does not approve leave cannot slip an approval in; a head of department still comes first
+    other = body | {"startDate": "2027-03-01", "endDate": "2027-03-05", "decision": "approved", "ticketProvided": False}
+    u = db.scalars(select(User).where(User.username == "hr1")).one()
+    u.leave_approval = None
+    db.commit()
+    assert client.post("/api/v1/leaves", json=other, headers=as_hr).status_code == 403
+    u.leave_approval = "hr"
+    from tests.test_heads import _free_employees, _make_head
+
+    head = next(x for x in _free_employees(db, 2) if x.id != e.id)
+    _make_head(db, head)
+    e.heads = [head]
+    db.commit()
+    r = client.post("/api/v1/leaves", json=other, headers=as_hr)
+    assert r.status_code == 409 and "head of department approves this leave first" in r.json()["error"]["message"]
+    assert client.post("/api/v1/leaves", json=other | {"decision": None}, headers=as_hr).status_code == 201
+
+
+def test_leave_salary_and_supervisor_are_mandatory(client: TestClient, as_hr, emp) -> None:
+    """S, 2026-12-25: on all three leave forms. An approved leave from before can still be completed without them."""
+    url = "/api/v1/leaves"
+    dates = {"startDate": "2027-08-02", "endDate": "2027-08-03"}
+    body = {"employeeId": emp("SPE156").id, "leaveType": "emergency", **dates}
+    r = client.post(url, json=body, headers=as_hr)
+    assert r.status_code == 422
+    text = r.json()["error"]["message"]
+    assert "leave salary request" in text and "manager or supervisor" in text
+    assert client.post(url, json=body | {"leaveSalaryRequested": False}, headers=as_hr).status_code == 422
+    blank = body | LEAVE_FORM | {"supervisorName": "  "}
+    assert client.post(url, json=blank, headers=as_hr).status_code == 422
+    r = client.post(url, json=body | LEAVE_FORM, headers=as_hr)
+    assert r.status_code == 201, r.text
+    one = f"{url}/{r.json()['leave']['id']}"
+    assert client.patch(one, json={"supervisorName": ""}, headers=as_hr).status_code == 422
+    assert client.patch(one, json={"reason": "Family"}, headers=as_hr).status_code == 200

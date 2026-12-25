@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.models import EmailQueue, Employee, LeaveApproval, User, VisitVisa
 from app.services import heads
+from tests.conftest import LEAVE_FORM
 from tests.test_approve_in_place import hr_manager  # noqa: F401
 from tests.test_heads import API, _away, _free_employees, _hods, _in, _leave, _make_head
 from tests.test_visit_visa_people import _role, _visit
@@ -87,7 +88,14 @@ def test_approve_record_and_email(client: TestClient, db: Session, as_hr: Header
     assert lv["mySteps"] == ["hr"]
 
     # recorded by them: approved at once, the other head still approves
-    body = {"employeeId": a.id, "leaveType": "annual", "startDate": _in(60), "endDate": _in(61), "reason": ""}
+    body = {
+        "employeeId": a.id,
+        **LEAVE_FORM,
+        "leaveType": "annual",
+        "startDate": _in(60),
+        "endDate": _in(61),
+        "reason": "",
+    }
     assert client.post(f"{API}/self/team/leaves/preview", json=body, headers=h).json()["ok"]
     r = client.post(f"{API}/self/team/leaves", json=body, headers=h)
     assert r.status_code == 201, r.text

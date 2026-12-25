@@ -31,6 +31,11 @@ SECTIONS: tuple[Section, ...] = (
             Item("dashboard.view", "See the dashboard", "Headcount, who is on leave and what needs attention."),
             Item("employees.view", "See employees", "The employee list, search and each person's page."),
             Item(
+                "assets.people",
+                "Find people by name only",
+                "Search a name on the leave form, or to give out an asset. Shows name, number and designation only.",
+            ),
+            Item(
                 "employees.edit",
                 "Add and edit employees",
                 "Also shows religion, bank details and the employee detail form.",
@@ -143,12 +148,6 @@ SECTIONS: tuple[Section, ...] = (
                 "Mulkiya and insurance, with the new date and scan.",
                 ("assets.view",),
             ),
-            Item(
-                "assets.people",
-                "Find people by name only",
-                "For someone who gives out assets but must not see employee details.",
-                ("assets.manage",),
-            ),
         ),
     ),
     Section(
@@ -235,6 +234,6 @@ def how_it_works(permissions: set[str], limited: bool) -> list[tuple[str, str, s
                 "/assets/categories",
             )
         )
-    if permissions == {"self.view"}:
+    if "self.view" in permissions and permissions <= {"self.view", "assets.people"}:
         out.append(("They see only their own details, leave, assets and documents.", "", ""))
     return out
