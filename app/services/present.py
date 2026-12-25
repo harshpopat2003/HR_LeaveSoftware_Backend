@@ -17,7 +17,7 @@ from app.models import (
     VisitVisa,
 )
 from app.rules import leave_rules as R
-from app.services import accommodation
+from app.services import accommodation, passports
 from app.services.rules import RulesCache
 
 if TYPE_CHECKING:
@@ -125,7 +125,7 @@ def employee_out(
         home_address=e.home_address if private else "",
         home_city_country=e.home_city_country if private else "",
         documents_submitted=e.documents_submitted if private else "",
-        passport_collected=e.passport_collected if private else None,
+        passport_collected=passports.with_company(e, today),
         dependants=[S.Dependant(**d) for d in e.dependants] if private else [],
         company=company_ref(e.company),
         department=S.DepartmentRef(id=e.department.id, name=e.department.name),

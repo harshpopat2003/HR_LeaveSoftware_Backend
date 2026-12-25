@@ -23,7 +23,7 @@ from app.models import (
     VisitVisa,
 )
 from app.rules import leave_rules as R
-from app.services import audit, facts, present
+from app.services import audit, facts, passports, present
 from app.services.rules import RulesCache
 
 SORTS = {
@@ -257,6 +257,8 @@ def update(db: Session, p: Principal, e: Employee, body: S.EmployeePatch) -> Emp
             room = None  # moved to another accommodation: the old room no longer applies
         changes["accommodation_id"] = check_accommodation(db, acc, room)
         changes["accommodation_room_id"] = room
+    if "passport_collected" in changes:
+        passports.answer(e, changes.pop("passport_collected"), today())
     for k, v in changes.items():
         setattr(e, k, v)
     e.updated_by = p.id

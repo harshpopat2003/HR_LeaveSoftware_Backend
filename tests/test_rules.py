@@ -200,3 +200,40 @@ def test_category_c_works_like_b() -> None:
     assert R.annual_period(c, today) == R.annual_period(b, today)
     assert R.annual_entitlement(c, R.annual_period(c, today), today) == 60
     assert R.CATEGORY_LABEL["C"] == "Home Staff"
+
+
+def test_one_leave_waits_at_a_time() -> None:
+    """S, 2026-12-25: nothing new while a leave waits for approval, except sick and emergency leave."""
+    waiting = [lv("annual", "2026-09-01", "2026-09-05", "pending", id=1)]
+
+    def check(code: str, start: date, end: date, leaves=waiting):  # type: ignore[no-untyped-def]
+        return R.validate_leave(A, code, start, end, leaves, one_at_a_time=True)
+
+    for code in ("annual", "maternity", "other"):
+        r = check(code, date(2026, 11, 2), date(2026, 11, 3))
+        assert not r.ok and "still waiting for approval: annual leave, 01 Sep 2026 to 05 Sep 2026." in r.errors[0]
+    for code in ("sick", "emergency"):
+        assert check(code, date(2026, 11, 2), date(2026, 11, 3)).ok
+        assert "Overlaps" in check(code, date(2026, 9, 5), date(2026, 9, 6)).errors[0]
+    assert len(check("annual", date(2026, 9, 1), date(2026, 9, 5)).errors) == 1  # the same leave is named once
+    for done in ("approved", "rejected", "cancelled"):
+        leaves = [lv("annual", "2026-09-01", "2026-09-05", done, id=1)]
+        assert check("annual", date(2026, 11, 2), date(2026, 11, 3), leaves).ok
+
+
+def test_annual_leave_within_the_balance() -> None:
+    """S, 2026-12-25: refused for employees and heads of department, a warning for HR."""
+    used = [lv("annual", "2026-03-01", "2026-03-20", id=1)]  # 20 of 30 days
+
+    def check(start: date, end: date, strict: bool = True, code: str = "annual"):  # type: ignore[no-untyped-def]
+        return R.validate_leave(A, code, start, end, used, within_balance=strict)
+
+    assert check(date(2026, 6, 1), date(2026, 6, 10)).ok
+    r = check(date(2026, 6, 1), date(2026, 6, 11))
+    assert r.errors == ["This leave needs 11 annual days, but only 10 are left for 2026. Choose fewer days, or ask HR."]
+    hr = check(date(2026, 6, 1), date(2026, 6, 11), strict=False)
+    assert hr.ok and "only 10 are left for 2026" in hr.warnings[0]
+    assert check(date(2026, 6, 1), date(2026, 6, 30), code="other").ok
+    # over the new year: 10 days from 2026 and 20 from 2027, which has 30
+    assert check(date(2026, 12, 22), date(2027, 1, 20)).ok
+    assert "for 2027" in check(date(2026, 12, 22), date(2027, 1, 31)).errors[0]

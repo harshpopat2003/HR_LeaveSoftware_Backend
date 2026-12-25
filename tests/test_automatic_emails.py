@@ -12,7 +12,7 @@ from app.config import get_settings
 from app.email_templates import Email
 from app.models import EmailQueue, Employee, EmployeeDocument, LeaveRequest, LeaveType, Role, User, VisitVisa
 from app.services import mailer, notify, outbox
-from tests.conftest import LEAVE_FORM
+from tests.conftest import LEAVE_FORM, answered
 from tests.test_heads import FIN_OK, HR_OK, _free_employees, _leave, _make_head
 
 API = "/api/v1"
@@ -88,6 +88,7 @@ def test_head_of_department_first(client: TestClient, db: Session, people, as_hr
     assert client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={}, headers=hh).status_code == 200
     assert [x[1] for x in _queued(db)] == ["hr", "finance"]
     # recorded by the head: their approval is in it, so it goes straight on
+    answered(db, lv["id"])
     body = {"employeeId": member.id, **LEAVE_FORM, "leaveType": "annual", "startDate": _days(80), "endDate": _days(81)}
     r = client.post(f"{API}/self/team/leaves", json=body | {"contactHome": "+91 1"}, headers=hh)
     assert r.status_code == 201, r.text
@@ -142,6 +143,7 @@ def test_several_heads_are_each_asked(client: TestClient, db: Session, people, a
     assert m is not None and "The heads of department have approved." in m.text
     assert [x[1] for x in _queued(db)] == ["hr", "finance"]
     # recorded by one head: the other one is asked
+    answered(db, lv["id"])
     body = {"employeeId": member.id, **LEAVE_FORM, "leaveType": "annual", "startDate": _days(80), "endDate": _days(81)}
     r = client.post(f"{API}/self/team/leaves", json=body | {"contactHome": "+91 1"}, headers=ha)
     assert r.status_code == 201, r.text
@@ -194,6 +196,7 @@ def test_manager_of_the_division(client: TestClient, db: Session, people, as_hr,
         lv = _leave(client, as_hr, e, _days(start), _days(start + 1))
         _approve(client, as_hr, lv, "hr", **HR_OK)
         _approve(client, as_finance, lv, "finance", **FIN_OK)
+        answered(db, lv["id"])
         return [to for _, step, to in _queued(db) if step == "manager"]
 
     assert last(a, 60) == ["plastic@sabin.test"]
@@ -354,3 +357,77 @@ def test_approver_sees_who_has_approved(client: TestClient, db: Session, people,
     m = db.scalar(select(EmailQueue).where(EmailQueue.step == "manager"))
     assert m is not None and "- HR: Approved" in m.text and "- Manager: Waiting for you" in m.text
     assert "Head of department" not in m.text and "(1 day)" in m.text
+
+
+def test_passport_release_the_day_before(client: TestClient, db: Session, people, sent, as_hr) -> None:
+    """S, 2026-12-25: HR and the HR manager, from 8 AM on the day before an approved leave starts, once."""
+    hr2 = db.scalar(select(User).where(User.username == "hr2"))
+    role = db.scalar(select(Role).where(Role.key == "hr_manager"))
+    assert hr2 is not None and role is not None
+    hr2.role, hr2.email, hr2.is_active = role, "hrm@sabin.test", True
+    annual = db.scalar(select(LeaveType.id).where(LeaveType.code == "annual"))
+    day = MONDAY_8.date()
+    db.execute(update(LeaveRequest).values(status="cancelled"))
+    a, waiting, released, own, late = _free_employees(db, 5)
+
+    def leave(e: Employee, start: int, status: str = "approved", **more: object) -> LeaveRequest:
+        first = day + timedelta(days=start)
+        lv = LeaveRequest(
+            employee_id=e.id, leave_type_id=annual, start_date=first, end_date=first + timedelta(days=9), days=10,
+            status=status, **more,
+        )  # fmt: skip
+        db.add(lv)
+        db.flush()
+        return lv
+
+    lv = leave(a, 1)
+    leave(waiting, 1, "pending")
+    leave(released, 1, passport_released_on=day)
+    leave(own, 1)
+    own.passport_collected = False  # they keep it themselves
+    a.passport_collected = True
+    db.flush()
+    assert notify.queue_passport_release(db, MONDAY_8 - timedelta(days=1)) == 0  # two days before
+    assert notify.queue_passport_release(db, MONDAY_8 - timedelta(minutes=1)) == 0
+    assert notify.queue_passport_release(db, MONDAY_8) == 2
+    assert notify.queue_passport_release(db, MONDAY_8 + timedelta(hours=3)) == 0
+    assert notify.queue_passport_release(db, MONDAY_8 + timedelta(days=1)) == 0  # not again on the first day
+    assert outbox.send_due(db, pause=0) == 2
+    assert sorted(to for to, _ in sent) == ["hr1@sabin.test", "hrm@sabin.test"]
+    mail = sent[0][1]
+    assert "leave starts tomorrow, 1 Dec 2026" in mail.subject and a.emp_no in mail.text
+    assert "starts tomorrow, Tuesday 1 Dec 2026" in mail.text and f"/leaves/{lv.ref}" in mail.html
+    # approved only on the first day: told then
+    leave(late, 0)
+    assert notify.queue_passport_release(db, MONDAY_8 - timedelta(hours=2)) == 2
+    last = db.scalar(select(EmailQueue).order_by(EmailQueue.id.desc()))
+    assert last is not None and "starts today, Monday 30 Nov 2026" in last.text and last.kind == "passport_release"
+    # HR limited to a division sees only its people
+    hr2.divisions, a.division = ["PLASTIC"], "TRADING"
+    lv.start_date = day + timedelta(days=8)
+    db.flush()
+    assert notify.queue_passport_release(db, MONDAY_8 + timedelta(days=7)) == 1
+
+
+def test_passport_release_on_saturday_for_monday(client: TestClient, db: Session, people) -> None:
+    """S, 2026-12-25: the office is closed on Sunday, so for a leave from Monday the email goes out on Saturday."""
+    saturday = MONDAY_8 - timedelta(days=2)
+    days = {n: notify.passport_day(saturday.date() + timedelta(days=n)) for n in (0, 1, 2, 3)}
+    assert [d.strftime("%a") for d in days.values()] == ["Fri", "Sat", "Sat", "Mon"]
+    annual = db.scalar(select(LeaveType.id).where(LeaveType.code == "annual"))
+    db.execute(update(LeaveRequest).values(status="cancelled"))
+    for e, start in zip(_free_employees(db, 3), (1, 2, 3), strict=True):  # Sunday, Monday, Tuesday
+        first = saturday.date() + timedelta(days=start)
+        db.add(
+            LeaveRequest(
+                employee_id=e.id, leave_type_id=annual, start_date=first, end_date=first, days=1, status="approved"
+            )
+        )
+    db.flush()
+    assert notify.queue_passport_release(db, saturday - timedelta(hours=1)) == 0
+    assert notify.queue_passport_release(db, saturday) == 2
+    texts = [m.text for m in db.scalars(select(EmailQueue).order_by(EmailQueue.id))]
+    assert "starts tomorrow, Sunday 29 Nov 2026" in texts[0] and "closed on Sunday" not in texts[0]
+    assert "starts in 2 days, Monday 30 Nov 2026" in texts[1] and "release it today" in texts[1]
+    assert notify.queue_passport_release(db, saturday + timedelta(days=1)) == 0  # nothing on Sunday
+    assert notify.queue_passport_release(db, MONDAY_8) == 1  # Tuesday's

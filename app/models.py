@@ -192,6 +192,8 @@ class Employee(Tracked, Base):
     home_city_country: Mapped[str] = mapped_column(String(150), nullable=False, server_default="")
     documents_submitted: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
     passport_collected: Mapped[bool | None]  # S, 2026-12-25: the company has the passport; empty = not answered
+    # HR planned to hand the passport out on this day (Passport released on a leave), see services/passports.py
+    passport_out_on: Mapped[date | None] = mapped_column(Date)
     # [{"name", "relation", "age", "profession"}], at most 10
     dependants: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
 
@@ -1238,7 +1240,9 @@ class EmailQueue(Base):
     subject: Mapped[str] = mapped_column(String(300), nullable=False)
     html: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     text: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
-    kind: Mapped[str] = mapped_column(String(20), nullable=False)  # leave_step | leave_approved | weekly
+    kind: Mapped[str] = mapped_column(
+        String(20), nullable=False
+    )  # leave_step | leave_approved | weekly | passport_release
     once_key: Mapped[str | None] = mapped_column(String(80), unique=True)  # the same key is never sent twice
     leave_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("leave_requests.id", ondelete="CASCADE"))
     step: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")

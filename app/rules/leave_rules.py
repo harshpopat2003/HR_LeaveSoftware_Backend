@@ -254,6 +254,49 @@ class Validation:
     days: int
 
 
+# S, 2026-12-25: while a leave waits for approval, no other leave can be asked for or recorded, except these two:
+# nobody can plan them
+WHILE_WAITING = ("sick", "emergency")
+
+
+def _span(start: date, end: date) -> str:
+    return f"{start.strftime('%d %b %Y')} to {end.strftime('%d %b %Y')}"
+
+
+def waiting_error(leaves: list[LeaveFacts]) -> str | None:
+    """Says which leave still waits for approval, if there is one."""
+    lv = min((x for x in leaves if x.status == "pending"), key=lambda x: x.start, default=None)
+    if lv is None:
+        return None
+    dates = f"from {lv.start.strftime('%d %b %Y')}" if lv.open else _span(lv.start, lv.end)
+    return (
+        f"Another leave is still waiting for approval: {lv.type_code.replace('_', ' ')} leave, {dates}. A new leave "
+        "can be added after it is approved, rejected or cancelled. Only sick and emergency leave can be added now."
+    )
+
+
+def annual_shortage(
+    emp: EmpFacts,
+    start: date,
+    end: date,
+    live: list[LeaveFacts],
+    rules: RulesConfig = DEFAULT_RULES,
+    adjustments: list[AdjustmentFacts] | None = None,
+) -> tuple[int, float, str] | None:
+    """The first period in which the annual leave needs more days than are left: (days needed, days left, period).
+    A leave over the end of a period takes its days from both, as the balance does."""
+    day = start
+    while day <= end:
+        b = next(x for x in balances(emp, live, day, rules, adjustments) if x.type_code == "annual")
+        need, left = overlap_days(start, end, b.period_start, b.period_end, rules), b.remaining - b.pending
+        if need > left:
+            whole_year = (b.period_start.month, b.period_start.day, b.period_end.month) == (1, 1, 12)
+            one_year = whole_year and b.period_start.year == b.period_end.year
+            return need, left, b.period if one_year else _span(b.period_start, b.period_end)
+        day = b.period_end + timedelta(days=1)
+    return None
+
+
 def validate_leave(
     emp: EmpFacts,
     type_code: str,
@@ -263,8 +306,13 @@ def validate_leave(
     rules: RulesConfig = DEFAULT_RULES,
     adjustments: list[AdjustmentFacts] | None = None,
     exclude_id: int | None = None,
+    *,
+    one_at_a_time: bool = False,
+    within_balance: bool = False,
 ) -> Validation:
-    """Checks run before a leave is saved. Errors block saving; warnings are shown but allowed."""
+    """Checks run before a leave is saved. Errors block saving; warnings are shown but allowed.
+    one_at_a_time: refused while another leave waits for approval. within_balance: annual leave without enough days
+    left is refused (employees and heads of department); otherwise it is only a warning (HR)."""
     errors: list[str] = []
     warnings: list[str] = []
     if end < start:
@@ -277,18 +325,21 @@ def validate_leave(
     live = [lv for lv in others if lv.id != exclude_id and lv.status in ("pending", "approved")]
     # a leave with no return date blocks every later day until the return date is added
     clash = next((lv for lv in live if not (end < lv.start or (start > lv.end and not lv.open))), None)
-    if clash:
-        until = "not back yet" if clash.open else f"to {clash.end.isoformat()}"
-        errors.append(f"Overlaps another leave ({clash.start.isoformat()} {until}).")
+    waiting = waiting_error(live) if one_at_a_time and type_code not in WHILE_WAITING else None
+    if waiting:
+        errors.append(waiting)
+    if clash and not (waiting and clash.status == "pending"):
+        dates = f"{clash.start.strftime('%d %b %Y')}, not back yet" if clash.open else _span(clash.start, clash.end)
+        errors.append(f"Overlaps another leave ({dates}).")
     # Only annual leave has a limit; emergency and other leave just count the days taken (S, 2026-12-08).
-    bal = next((b for b in balances(emp, live, start, rules, adjustments) if b.type_code == type_code), None)
-    if bal is not None and type_code == "annual":
-        left = bal.remaining - bal.pending
-        if days > left:
-            warnings.append(
-                f"This is {days} days but only {left:g} {type_code} days are left for {bal.period}. "
-                "It will go negative."
-            )
+    short = annual_shortage(emp, start, end, live, rules, adjustments) if type_code == "annual" else None
+    if short:
+        need, left, period = short
+        text = f"This leave needs {need} annual days, but only {max(left, 0):g} are left for {period}."
+        if within_balance:
+            errors.append(f"{text} Choose fewer days, or ask HR.")
+        else:
+            warnings.append(f"{text} It can be saved, but the balance will go negative.")
     return Validation(not errors, errors, warnings, days)
 
 
@@ -580,6 +631,9 @@ def back_from_leave(end: date | None, today: date) -> bool:
     return end is not None and today > end
 
 
+PASSPORT_COLLECTED = "Passport collected"
+
+
 def follow_ups(
     step: str,
     end: date | None,
@@ -589,15 +643,17 @@ def follow_ups(
     collected: date | None,
     start: date,
     today: date,
+    passport_out: bool = False,
 ) -> list[str]:
     """What the department still has to fill on an approved leave. HR: date of rejoining and passport collected once
-    the person should be back (and the last working date once the leave started). Finance: nothing."""
+    the person should be back (and the last working date once the leave started). Finance: nothing. The passport is
+    asked for when it was released on this leave, or when the employee is marked as having it (passport_out)."""
     out: list[str] = []
     if step == "hr":
         if last_working is None and today >= start:
             out.append("Last working date")
         if rejoining is None and back_from_leave(end, today):
             out.append("Date of rejoining")
-        if released is not None and collected is None and back_from_leave(end, today):
-            out.append("Passport collected")
+        if (released is not None or passport_out) and collected is None and back_from_leave(end, today):
+            out.append(PASSPORT_COLLECTED)
     return out

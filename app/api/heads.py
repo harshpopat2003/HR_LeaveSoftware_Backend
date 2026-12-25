@@ -314,7 +314,7 @@ def preview_team_leave(
 ) -> S.ValidationOut:
     e = _member(db, _me(p), body.employee_id)
     lt = leave_svc.leave_type(db, body.leave_type)
-    v = leave_svc.validate(db, e, lt.code, body.start_date, body.end_date)
+    v = leave_svc.validate(db, e, lt.code, body.start_date, body.end_date, within_balance=True)
     if body.end_date < body.start_date:
         v.errors.append("The last day is before the first day.")
         v.ok = False
@@ -335,7 +335,7 @@ def record_team_leave(
         raise invalid("The last day is before the first day.", {"field": "endDate"})
     leave_svc.check_required(body.model_dump())
     leave_svc.check_cover(db, e, body.alternate_employee_id, body.alternate_visit_visa_id)
-    lv, warnings = leave_svc.create(db, p, e, S.LeaveIn(**body.model_dump()))
+    lv, warnings = leave_svc.create(db, p, e, S.LeaveIn(**body.model_dump()), within_balance=True)
     # already there when they are on leave themselves (passed over)
     own = next((a for a in lv.approvals if heads.approval_key(a) == me), None)
     if own is None:

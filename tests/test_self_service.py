@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app import clock
 from app.models import AssetCategory, Employee, Role, User
 from app.seed import seed_employee_login
-from tests.conftest import LEAVE_FORM
+from tests.conftest import LEAVE_FORM, answered
 
 API = "/api/v1"
 
@@ -199,7 +199,9 @@ def test_annual_leave_needs_45_days_notice(client: TestClient, db: Session, as_h
     )
     # other leave types and HR's own form are not held to it
     soon = body | {"leaveType": "emergency"}
-    assert client.post(f"{API}/self/leaves", json=soon, headers=h).status_code == 201
+    r = client.post(f"{API}/self/leaves", json=soon, headers=h)
+    assert r.status_code == 201
+    answered(db, r.json()["leave"]["id"])
     hr = {
         "employeeId": me_emp.id,
         **LEAVE_FORM,

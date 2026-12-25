@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app import clock
 from app.models import Employee, LeaveRequest, LeaveType, Role, User
 from app.seed import seed_employee_login, seed_head
-from tests.conftest import LEAVE_FORM
+from tests.conftest import LEAVE_FORM, answered
 
 API = "/api/v1"
 HR_OK = {"ticketProvided": False}
@@ -294,8 +294,10 @@ def test_head_records_and_the_other_head_approves(client: TestClient, db: Sessio
     assert client.post(url, json={"step": "hr", **HR_OK}, headers=as_hr).status_code == 200
     # the other head is on leave that day: straight to HR. A head who is on leave can still record one
     _away(db, b, -1, 1)
+    answered(db, lv["id"])
     lv = client.post(f"{API}/self/team/leaves", json=body | {"startDate": _in(40), "endDate": _in(41)}, headers=ha)
     assert _hods(lv.json()["leave"]) == {a.full_name: "approved", b.full_name: "skipped"}
+    answered(db, lv.json()["leave"]["id"])
     lv = client.post(f"{API}/self/team/leaves", json=body | {"startDate": _in(50), "endDate": _in(51)}, headers=hb)
     assert _hods(lv.json()["leave"]) == {a.full_name: "waiting", b.full_name: "approved"}
 
@@ -337,7 +339,7 @@ def test_administrator_and_a_switched_off_login(client: TestClient, db: Session,
     u = db.scalar(select(User).where(User.username == name))
     assert u is not None
     u.is_active = False
-    db.flush()
+    answered(db, lv["id"])
     lv = _leave(client, as_hr, member, _in(40), _in(41))
     assert _hods(lv) == {b.full_name: "waiting"}  # a head who cannot sign in is not waited for
 
@@ -378,3 +380,58 @@ def test_who_has_no_head_of_department(client: TestClient, db: Session, as_hr, a
     assert list(get(as_manager)) == ["TRADING"]
     own, _ = seed_employee_login(db, a.emp_no, "Secret-123")
     assert client.get(f"{API}/heads/missing", headers=headers_for(own)).status_code == 403
+
+
+def test_one_waiting_leave_and_days_left(client: TestClient, db: Session, as_hr, headers_for) -> None:  # type: ignore[no-untyped-def]
+    """S, 2026-12-25: no new leave while one waits (employee, head of department and HR), sick and emergency leave
+    excepted. Annual leave without enough days left: refused for the employee and the head, a warning for HR."""
+    head, member = _free_employees(db, 2)
+    hh = headers_for(_make_head(db, head))
+    username, _ = seed_employee_login(db, member.emp_no, "Secret-123")
+    hm = headers_for(username)
+    member.heads = [head]
+    db.execute(update(LeaveRequest).where(LeaveRequest.employee_id == member.id).values(status="cancelled"))
+    db.commit()
+    form = {**LEAVE_FORM, "contactHome": "1", "leaveType": "annual"}
+    ways = (
+        (f"{API}/self/leaves", form, hm),
+        (f"{API}/self/team/leaves", form | {"employeeId": member.id}, hh),
+        (f"{API}/leaves", form | {"employeeId": member.id}, as_hr),
+    )
+
+    def dates(first: int, last: int, kind: str = "annual") -> dict[str, str]:
+        return {"startDate": _in(first), "endDate": _in(last), "leaveType": kind}
+
+    # more days than anyone has
+    for url, body, h in ways:
+        long = body | dates(50, 180)
+        pre = client.post(f"{url}/preview", json=long, headers=h).json()
+        r = client.post(url, json=long, headers=h)
+        if h is as_hr:
+            assert pre["ok"] and "are left for" in pre["warnings"][0]
+            assert r.status_code == 201 and r.json()["warnings"] == pre["warnings"]
+            waiting = r.json()["leave"]
+        else:
+            assert not pre["ok"] and "ask HR" in pre["errors"][0]
+            assert r.status_code == 422 and "are left for" in r.json()["error"]["message"]
+    # that leave waits now
+    for n, (url, body, h) in enumerate(ways):
+        for kind in ("annual", "other", "maternity"):
+            later = body | dates(200, 201, kind)
+            assert (
+                "is still waiting for approval"
+                in client.post(f"{url}/preview", json=later, headers=h).json()["errors"][0]
+            )
+            assert client.post(url, json=later, headers=h).status_code == 422
+        r = client.post(url, json=body | dates(10 + n, 10 + n, "sick" if n else "emergency"), headers=h)
+        assert r.status_code == 201, r.text
+        extra = r.json()["leave"]["id"]
+    # HR can change the waiting one, but not turn the sick leave into an annual leave meanwhile
+    r = client.patch(f"{API}/leaves/{waiting['id']}", json={"endDate": _in(55)}, headers=as_hr)
+    assert r.status_code == 200, r.text
+    r = client.patch(f"{API}/leaves/{extra}", json={"leaveType": "annual"}, headers=as_hr)
+    assert r.status_code == 422 and "is still waiting" in r.json()["error"]["message"]
+    for x in db.scalars(select(LeaveRequest).where(LeaveRequest.employee_id == member.id)):
+        x.status = "cancelled"
+    db.commit()
+    assert client.post(ways[0][0], json=form | dates(200, 201), headers=hm).status_code == 201

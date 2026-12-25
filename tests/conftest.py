@@ -20,14 +20,14 @@ assert "test" in _test_url.rsplit("/", 1)[-1], "Refusing to run tests on a datab
 import pytest  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import select, text  # noqa: E402
+from sqlalchemy import select, text, update  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from alembic import command  # noqa: E402
 from app import clock, seed  # noqa: E402
 from app.db import engine, get_db  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Employee, Role, User  # noqa: E402
+from app.models import Employee, LeaveRequest, Role, User  # noqa: E402
 from app.security import create_access_token  # noqa: E402
 
 TODAY = date(2026, 11, 27)  # the demo data is written around this date
@@ -104,6 +104,13 @@ STEP_ANSWERS: dict[str, dict[str, object]] = {
 
 # the fields every leave form needs (S, 2026-12-25)
 LEAVE_FORM = {"leaveSalaryRequested": False, "supervisorName": "Ravi"}
+
+
+def answered(db: Session, leave_id: int, status: str = "cancelled") -> None:
+    """The leave no longer waits for approval, so the next one can be asked for (one at a time, S, 2026-12-25)."""
+    db.execute(update(LeaveRequest).where(LeaveRequest.id == leave_id).values(status=status))
+    db.commit()
+    db.expire_all()
 
 
 def approve_all(client, db: Session, leave_id: int, note: str = ""):  # type: ignore[no-untyped-def]

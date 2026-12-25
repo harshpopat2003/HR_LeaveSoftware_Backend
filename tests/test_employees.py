@@ -336,9 +336,9 @@ def test_employee_detail_form(
     got = r.json()
     assert got["medicalAlerts"] == "Asthma" and got["dependants"][0]["relation"] == "Wife"
     assert got["passportCollected"] is False
-    # managers don't see it
+    # managers don't see the private ones; whether the company has the passport is for everyone who sees the employee
     m = client.get(url, headers=as_manager).json()
-    assert m["medicalAlerts"] == "" and m["dependants"] == [] and m["passportCollected"] is None
+    assert m["medicalAlerts"] == "" and m["dependants"] == [] and m["passportCollected"] is False
     # at most 10 dependants
     many = {"dependants": [{"name": f"x{i}"} for i in range(11)]}
     assert client.patch(url, headers=as_hr, json=many).status_code == 422

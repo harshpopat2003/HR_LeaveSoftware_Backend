@@ -204,7 +204,7 @@ def preview_my_leave(
     """Day count, overlaps and balance warnings for a leave the employee is about to apply for."""
     e = _me(db, p)
     lt = leave_svc.leave_type(db, body.leave_type)
-    v = leave_svc.validate(db, e, lt.code, body.start_date, body.end_date)
+    v = leave_svc.validate(db, e, lt.code, body.start_date, body.end_date, within_balance=True)
     if body.end_date < body.start_date:
         v.errors.append("The last day is before the first day.")
         v.ok = False
@@ -234,7 +234,7 @@ def apply_for_leave(
         raise invalid(notice, {"field": "startDate"})
     leave_svc.check_required(body.model_dump())
     leave_svc.check_cover(db, e, body.alternate_employee_id, body.alternate_visit_visa_id)
-    lv, warnings = leave_svc.create(db, p, e, _as_leave(e, body))
+    lv, warnings = leave_svc.create(db, p, e, _as_leave(e, body), within_balance=True)
     notify.leave_waits(db, lv, leave_svc.open_steps(db, lv))
     db.commit()
     db.refresh(lv)

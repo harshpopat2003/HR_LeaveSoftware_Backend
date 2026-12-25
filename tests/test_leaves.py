@@ -8,8 +8,9 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.main import app
-from app.models import AuditLog, EmailQueue, LeaveRequest, LeaveType, User
-from tests.conftest import LEAVE_FORM, STEP_ANSWERS, _headers, approve_all
+from app.models import AuditLog, EmailQueue, Employee, LeaveRequest, LeaveType, User
+from app.services import passports
+from tests.conftest import LEAVE_FORM, STEP_ANSWERS, _headers, answered, approve_all
 
 
 def _leave(db: Session, emp_no: str, status: str = "pending") -> LeaveRequest:
@@ -396,6 +397,7 @@ def test_leave_without_return_date(
     assert r.status_code == 201, r.text
     lv = r.json()["leave"]
     assert lv["endDate"] is None and lv["days"] == 5
+    answered(db, lv["id"], "approved")
 
     # nothing later can be added while the employee is not back
     later = client.post(
@@ -416,9 +418,10 @@ def test_leave_without_return_date(
         json={"employeeId": other.id, **LEAVE_FORM, "leaveType": "annual", "startDate": "2026-11-30"},
         headers=as_hr,
     ).json()
-    assert before["ok"] is False and "Give a return date" in before["errors"][0]
+    assert before["ok"] is False and any("Give a return date" in x for x in before["errors"])
 
     # shown as on leave today
+    answered(db, lv["id"], "pending")
     approve_all(client, db, lv["id"])
     away = client.get("/api/v1/dashboard/on-leave", headers=as_manager).json()
     assert any(x["id"] == lv["id"] and x["endDate"] is None for x in away)
@@ -759,7 +762,7 @@ def test_saved_with_the_approval_or_not_at_all(
     other = body | {"startDate": "2027-03-01", "endDate": "2027-03-05", "decision": "approved", "ticketProvided": False}
     u = db.scalars(select(User).where(User.username == "hr1")).one()
     u.leave_approval = None
-    db.commit()
+    answered(db, lv["id"], "approved")
     assert client.post("/api/v1/leaves", json=other, headers=as_hr).status_code == 403
     u.leave_approval = "hr"
     from tests.test_heads import _free_employees, _make_head
@@ -790,3 +793,110 @@ def test_leave_salary_and_supervisor_are_mandatory(client: TestClient, as_hr, em
     one = f"{url}/{r.json()['leave']['id']}"
     assert client.patch(one, json={"supervisorName": ""}, headers=as_hr).status_code == 422
     assert client.patch(one, json={"reason": "Family"}, headers=as_hr).status_code == 200
+
+
+def test_passport_with_the_company_follows_the_leave(client: TestClient, as_hr, as_manager, emp, db: Session) -> None:
+    """S, 2026-12-25: Yes or No on the employee. A leave's passport dates change it, and so does HR by hand."""
+    e = emp("SPE156")
+    url = f"/api/v1/employees/{e.id}"
+
+    def has() -> bool | None:
+        db.expire_all()
+        got = client.get(url, headers=as_manager).json()["passportCollected"]
+        assert got == client.get(url, headers=as_hr).json()["passportCollected"]
+        return got
+
+    assert has() is None  # nobody said
+    assert client.patch(url, headers=as_hr, json={"passportCollected": True}).json()["passportCollected"] is True
+
+    def leave(start: str, end: str, **more: object) -> str:
+        body = {"employeeId": e.id, **LEAVE_FORM, "leaveType": "annual", "startDate": start, "endDate": end, **more}
+        r = client.post("/api/v1/leaves", json=body, headers=as_hr)
+        assert r.status_code == 201, r.text
+        return f"/api/v1/leaves/{r.json()['leave']['id']}"
+
+    # today is 27 Nov 2026. Handed out on a day ahead: still here until then, and not when the leave is cancelled
+    ahead = leave("2027-01-20", "2027-01-25", passportReleasedOn="2027-01-19")
+    row = db.get(Employee, e.id)
+    assert row is not None and has() is True and passports.with_company(row, date(2027, 1, 18)) is True
+    assert passports.with_company(row, date(2027, 1, 19)) is False
+    # saving the employee with the answer that is shown keeps the planned day
+    assert client.patch(url, headers=as_hr, json={"passportCollected": True}).status_code == 200
+    db.expire_all()
+    assert row.passport_out_on == date(2027, 1, 19)
+    assert client.post(ahead + "/cancel", json={"note": "Not going"}, headers=as_hr).status_code == 200
+    assert has() is True and row.passport_out_on is None
+
+    # handed out, taken back, a wrong date removed
+    now = leave("2026-11-20", "2026-11-25")
+    assert has() is True
+    for change, expected in (
+        ({"passportReleasedOn": "2026-11-19"}, False),
+        ({"passportCollectedOn": "2026-11-26"}, True),
+        ({"passportCollectedOn": None}, False),
+        ({"passportReleasedOn": None}, True),
+        ({"passportReleasedOn": "2026-11-19"}, False),
+    ):
+        assert client.patch(now, json=change, headers=as_hr).status_code == 200
+        assert has() is expected, change
+    # an older leave does not overrule the later one
+    answered(db, int(now.rsplit("/", 1)[1]), "approved")
+    old = leave("2026-10-01", "2026-10-03", passportReleasedOn="2026-09-30", passportCollectedOn="2026-10-04")
+    assert old and has() is False
+    # HR says it by hand
+    client.patch(url, headers=as_hr, json={"passportCollected": True})
+    assert has() is True
+    log = db.scalars(select(AuditLog).where(AuditLog.entity == "employee", AuditLog.entity_id == e.id)).all()
+    assert any((x.after or {}).get("passport_collected") is False for x in log)
+
+
+def test_passport_reminder_for_someone_marked_no(client: TestClient, as_hr, emp, db: Session) -> None:
+    """Marked No on the employee (the migration did that for everyone on leave) and back from the leave: HR is
+    reminded, although no release date was written on the leave."""
+    e = emp("SPE156")
+    body = {
+        "employeeId": e.id, **LEAVE_FORM, "leaveType": "annual", "startDate": "2026-11-20", "endDate": "2026-11-25",
+        "rejoiningDate": "2026-11-26", "lastWorkingDate": "2026-11-19",
+    }  # fmt: skip
+    r = client.post("/api/v1/leaves", json=body, headers=as_hr)
+    assert r.status_code == 201, r.text
+    leave_id = r.json()["leave"]["id"]
+    approve_all(client, db, leave_id)
+    due = "/api/v1/approvals/follow-ups"
+
+    def missing() -> list[str]:
+        db.expire_all()
+        return [m for x in client.get(due, headers=as_hr).json() if x["leave"]["id"] == leave_id for m in x["missing"]]
+
+    assert missing() == []
+    client.patch(f"/api/v1/employees/{e.id}", headers=as_hr, json={"passportCollected": False})
+    assert missing() == ["Passport collected"]
+    client.patch(f"/api/v1/leaves/{leave_id}", headers=as_hr, json={"passportCollectedOn": "2026-11-27"})
+    assert missing() == []
+    assert client.get(f"/api/v1/employees/{e.id}", headers=as_hr).json()["passportCollected"] is True
+
+
+def test_passport_reminder_on_a_leave_from_before_the_approvals(client: TestClient, as_hr, emp, db: Session) -> None:
+    """Leaves loaded from the old sheets have no approval steps: only the passport is asked for, and only when the
+    employee still has it."""
+    e = emp("SPE156")
+    annual = db.scalar(select(LeaveType.id).where(LeaveType.code == "annual"))
+    first, last = date(2026, 11, 1), date(2026, 11, 26)
+    lv = LeaveRequest(
+        employee_id=e.id, leave_type_id=annual, start_date=first, end_date=last, days=26, status="approved"
+    )
+    db.add(lv)
+    db.flush()
+
+    def due() -> list[list[str]]:
+        db.expire_all()
+        rows = client.get("/api/v1/approvals/follow-ups", headers=as_hr).json()
+        return [x["missing"] for x in rows if x["leave"]["id"] == lv.id]
+
+    assert due() == []
+    e.passport_collected = False
+    db.flush()
+    assert due() == [["Passport collected"]]
+    r = client.patch(f"/api/v1/leaves/{lv.id}/parts/hr", headers=as_hr, json={"passportCollectedOn": "2026-11-27"})
+    assert r.status_code == 200, r.text
+    assert due() == [] and e.passport_collected is True

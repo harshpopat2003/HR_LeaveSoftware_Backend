@@ -1,5 +1,6 @@
 """The emails the app sends: login details and password reset links (S, 2026-12-18), a leave waiting for approval, an
-approved leave and the weekly expiry list for HR (S, 2026-12-23). Redesigned 2026-12-24 with frontend/design-skills.
+approved leave and the weekly expiry list for HR (S, 2026-12-23), and the passport to release before a leave (S,
+2026-12-25). Redesigned 2026-12-24 with frontend/design-skills.
 
 One look for all of them, like a company letterhead:
 - A navy band with the Sabin logo and what the email is about, then the message, then a quiet footer. The band is the
@@ -465,6 +466,45 @@ def leave_approved(name: str, leave: LeaveFacts, link: str, app_url: str, reply_
     why = "You get this email because you applied for this leave, or it was recorded for you."
     pre = f"{leave.dates} ({leave.length}). {after}"
     return Email(f"Your leave is approved: {leave.dates}", _layout(app_url, "Leave", pre, body, reply_to, why), text)
+
+
+def passport_release(
+    person: str,
+    emp_no: str,
+    work: str,
+    leave: LeaveFacts,
+    days: int,
+    link: str,
+    app_url: str,
+    reply_to: str = "",
+) -> Email:
+    """To HR and the HR manager, the last open day before an approved leave starts (S, 2026-12-25). `days` until it
+    starts: 1, 2 when Sunday is in between, or 0 for a leave approved at the last moment."""
+    when = {0: "today", 1: "tomorrow"}.get(days, f"in {days} days")
+    person = tidy_name(person)
+    title = f"Release the passport of {person}"
+    intro = f"Their leave is approved and starts {when}, {leave.first_day} {leave.first}."
+    if days > 1:
+        intro += " The office is closed on Sunday, so please release it today."
+    after = "Once the passport is handed over, open the leave and fill in Passport released."
+    about = [("Employee", f"{person}, {emp_no}"), ("Works as", work or "Not recorded"), ("Leave", leave.kind)]
+    body = (
+        _title(title)
+        + _para(escape(intro))
+        + _facts(leave)
+        + _pairs(about)
+        + _button(link, "Open the leave")
+        + _para(after, 20, 14)
+    )
+    text = (
+        f"{title}\n\n{intro}\n\nDates: {leave.dates} ({leave.length})\n"
+        + "".join(f"{label}: {value}\n" for label, value in about)
+        + f"\nOpen the leave: {link}\n\n{after}\n"
+    )
+    subject = f"Release passport: {person}, leave starts {when}, {leave.first}"
+    why = "You get this email because you work in HR."
+    pre = f"{intro} {emp_no}, {leave.dates}."
+    return Email(subject, _layout(app_url, "Passport release", pre, body, reply_to, why), text)
 
 
 # ---------------------------------------------------------------- the weekly email

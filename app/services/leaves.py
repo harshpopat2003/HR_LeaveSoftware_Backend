@@ -24,7 +24,7 @@ from app.models import (
     VisitVisa,
 )
 from app.rules import leave_rules as R
-from app.services import audit, facts, heads
+from app.services import audit, facts, heads, passports
 from app.services.present import FORM_FIELDS
 from app.services.rules import for_company
 
@@ -45,13 +45,28 @@ def get(db: Session, p: Principal, leave_id: int) -> LeaveRequest:
 
 
 def validate(
-    db: Session, e: Employee, code: str, start: date, end: date | None, exclude_id: int | None = None
+    db: Session,
+    e: Employee,
+    code: str,
+    start: date,
+    end: date | None,
+    exclude_id: int | None = None,
+    *,
+    within_balance: bool = False,
 ) -> R.Validation:
-    """An empty end means the employee is not back yet: checked as if the leave ran until today."""
+    """An empty end means the employee is not back yet: checked as if the leave ran until today. exclude_id is the
+    leave being changed. within_balance: see R.validate_leave (the employee's and the head of department's form)."""
     rules = for_company(db, e.company_id)
     b = facts.load(db, [e.id], tickets=False)[e.id]
     eff = end or R.open_end(start, today())
-    v = R.validate_leave(facts.emp_facts(e), code, start, eff, b.leaves, rules, b.adjustments, exclude_id)
+    # one leave waits at a time (S, 2026-12-25). Changing the dates of the waiting one is fine; turning a sick or
+    # emergency leave into another type counts as a new one
+    old = next((lv for lv in b.leaves if lv.id == exclude_id), None) if exclude_id is not None else None
+    is_new = old is None or old.type_code in R.WHILE_WAITING
+    v = R.validate_leave(
+        facts.emp_facts(e), code, start, eff, b.leaves, rules, b.adjustments, exclude_id,
+        one_at_a_time=is_new, within_balance=within_balance,
+    )  # fmt: skip
     if end is None:
         later = next(
             (
@@ -113,10 +128,14 @@ def check_required(form: dict[str, Any]) -> None:
         raise invalid(" ".join(missing.values()), {"field": to_camel(next(iter(missing)))})
 
 
-def create(db: Session, p: Principal, e: Employee, body: S.LeaveIn) -> tuple[LeaveRequest, list[str]]:
+def create(
+    db: Session, p: Principal, e: Employee, body: S.LeaveIn, *, within_balance: bool = False
+) -> tuple[LeaveRequest, list[str]]:
+    # one at a time per employee, so that two requests sent in the same second do not both pass the checks
+    db.execute(select(Employee.id).where(Employee.id == e.id).with_for_update())
     _check_form(db, e, body.model_dump())
     lt = leave_type(db, body.leave_type)
-    v = validate(db, e, lt.code, body.start_date, body.end_date)
+    v = validate(db, e, lt.code, body.start_date, body.end_date, within_balance=within_balance)
     if not v.ok:
         raise invalid(" ".join(v.errors), {"errors": v.errors})
     lv = LeaveRequest(
@@ -138,6 +157,7 @@ def create(db: Session, p: Principal, e: Employee, body: S.LeaveIn) -> tuple[Lea
     _flush_or_overlap(db)
     heads.pass_over_away(db, lv)
     sync_ticket(db, p, lv)
+    passports.follow_leave(db, p, lv, (None, None))
     audit.record(db, p.id, "create", "leave_request", lv.id, e.company_id, after=audit.snap(lv))
     return lv, v.warnings
 
@@ -154,6 +174,10 @@ def _apply_form(lv: LeaveRequest, changes: dict[str, Any]) -> None:
         if k in changes:
             v = changes[k]
             setattr(lv, k, "" if v is None and isinstance(getattr(lv, k), str) else v)
+
+
+def _passport_dates(lv: LeaveRequest) -> tuple[date | None, date | None]:
+    return lv.passport_released_on, lv.passport_collected_on
 
 
 def refresh_days(db: Session, lv: LeaveRequest) -> None:
@@ -200,7 +224,7 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
     _check_form(db, lv.employee, {k: changes.get(k, getattr(lv, k)) for k in FORM_FIELDS})
     if lv.status == "approved" and changes and set(changes) <= LATER_FIELDS:
         # HR records the company ticket and the later parts of the form at any time, also after approval.
-        before = audit.snap(lv)
+        before, passport = audit.snap(lv), _passport_dates(lv)
         _apply_form(lv, changes)
         refresh_days(db, lv)
         if "ticket_provided" in changes:
@@ -210,6 +234,7 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
         lv.updated_by = p.id
         db.flush()
         sync_ticket(db, p, lv)
+        passports.follow_leave(db, p, lv, passport)
         audit.record(
             db, p.id, "update", "leave_request", lv.id, lv.employee.company_id, before=before, after=audit.snap(lv)
         )
@@ -226,7 +251,7 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
             raise invalid(f"{k} cannot be empty.", {"field": k})
     if lv.status == "pending":
         check_required(changes)  # what the form sends must be filled; an approved leave from before stays as it is
-    before = audit.snap(lv)
+    before, passport = audit.snap(lv), _passport_dates(lv)
     lt = leave_type(db, changes["leave_type"]) if "leave_type" in changes else lv.leave_type
     start = changes.get("start_date", lv.start_date)
     end = changes.get("end_date", lv.end_date)
@@ -251,6 +276,7 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
     if asked_again:
         heads.pass_over_away(db, lv)
     sync_ticket(db, p, lv)
+    passports.follow_leave(db, p, lv, passport)
     audit.record(
         db, p.id, "update", "leave_request", lv.id, lv.employee.company_id, before=before, after=audit.snap(lv)
     )
@@ -272,6 +298,8 @@ def _decide(
     db.flush()
     db.refresh(lv)
     sync_ticket(db, p, lv)  # a rejected or cancelled leave gives back its ticket
+    if status in ("rejected", "cancelled"):
+        passports.leave_dropped(db, p, lv)
     audit.record(
         db,
         p.id,
@@ -396,7 +424,7 @@ def _fill_parts(
     lw, rj = changes.get("last_working_date", lv.last_working_date), changes.get("rejoining_date", lv.rejoining_date)
     if lw and rj and rj <= lw:
         raise invalid("The date of rejoining is on or before the last working date.", {"field": "rejoiningDate"})
-    before = audit.snap(lv)
+    before, passport = audit.snap(lv), _passport_dates(lv)
     _apply_form(lv, changes)
     refresh_days(db, lv)
     if "ticket_provided" in changes:
@@ -406,6 +434,7 @@ def _fill_parts(
     lv.updated_by = p.id
     db.flush()
     sync_ticket(db, p, lv)
+    passports.follow_leave(db, p, lv, passport)
     audit.record(
         db, p.id, "update", "leave_request", lv.id, lv.employee.company_id, before=before, after=audit.snap(lv)
     )
@@ -522,21 +551,28 @@ def update_part(db: Session, p: Principal, lv: LeaveRequest, step: str, body: S.
         if lv.status != "approved":
             raise conflict("This part can be filled after the leave is approved.")
         raise forbidden()
-    _fill_parts(db, p, lv, [step], body, require=True)
+    # a leave from before the three steps was never asked these questions, so they do not hold up the passport date
+    _fill_parts(db, p, lv, [step], body, require=bool(lv.approvals))
     db.refresh(lv)
     return lv
 
 
 def follow_ups(db: Session, p: Principal, people: Scope | None) -> list[tuple[LeaveRequest, str, list[str]]]:
-    """Approved leaves (three-step ones) with details this login's department still has to fill."""
-    rows = db.scalars(
-        list_stmt(people, status="approved")
-        .where(LeaveRequest.approvals.any())
-        .order_by(LeaveRequest.start_date, LeaveRequest.id)
-    ).unique()
-    out = []
+    """Approved leaves (three-step ones) with details this login's department still has to fill. A leave from before
+    the three steps is only asked for the passport, when its employee still has it (S, 2026-12-25)."""
     t = today()
+    rows = list(
+        db.scalars(
+            list_stmt(people, status="approved")
+            .where(or_(LeaveRequest.approvals.any(), passports.is_out(t)))
+            .order_by(LeaveRequest.start_date, LeaveRequest.id)
+        ).unique()
+    )
+    out = []
+    began = {lv.employee_id: lv.id for lv in rows if lv.start_date <= t}  # each person's last leave that began
     for lv in rows:
+        # still with the person after their last leave, also when nobody wrote on the leave that it was released
+        out_now = began.get(lv.employee_id) == lv.id and passports.with_company(lv.employee, t) is False
         for st in updatable_parts(p, lv):
             missing = R.follow_ups(
                 st,
@@ -547,7 +583,10 @@ def follow_ups(db: Session, p: Principal, people: Scope | None) -> list[tuple[Le
                 lv.passport_collected_on,
                 lv.start_date,
                 t,
+                passport_out=out_now,
             )
+            if not lv.approvals:
+                missing = [m for m in missing if m == R.PASSPORT_COLLECTED]
             if missing:
                 out.append((lv, st, missing))
     return out

@@ -5,13 +5,16 @@ employee has any, except one on leave that day), then HR and Finance together on
 of the employee's division. When the last one approves, the employee is told.
 
 Weekly: HR and the HR manager get one email on Monday morning with the passports and ID cards that need attention
-and the visit visas from a month before they end, until the person is made an employee or cancelled."""
+and the visit visas from a month before they end, until the person is made an employee or cancelled.
+
+Passport: the morning before an approved leave starts (Saturday for a Monday), HR and the HR manager are reminded to
+release the passport (S, 2026-12-25)."""
 
 from collections.abc import Collection
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, false, func, select
 from sqlalchemy.orm import Session
 
 from app import email_templates as T
@@ -20,11 +23,13 @@ from app.config import get_settings
 from app.deps import HR_ROLES, Principal, Scope, principal_for, scope, visit_check
 from app.models import VISIT_ACTIVE, EmailQueue, Employee, LeaveApproval, LeaveRequest, Role, User, VisitVisa
 from app.rules import leave_rules as R
-from app.services import documents, heads, leaves, outbox, visas
+from app.services import documents, heads, leaves, outbox, passports, visas
 from app.services.rules import RulesCache
 
 WEEKLY_WEEKDAY = 0  # Monday
 WEEKLY_HOUR = 8  # in the app's time zone (Dubai)
+PASSPORT_HOUR = 8  # the day before an approved leave starts
+CLOSED_WEEKDAY = 6  # Sunday: the office is closed, so for a leave that starts on Monday it is Saturday
 WEEKLY_UNTIL = 1  # if the app was down on Monday morning, it still goes out up to the end of Tuesday
 
 
@@ -276,6 +281,12 @@ def weekly_email(db: Session, u: User) -> T.Email | None:
     return T.weekly_expiry(_day(today()), sections, s.app_url, s.email_reply_to)
 
 
+def _hr_logins(db: Session) -> list[User]:
+    """Every active login with the role HR or HR manager."""
+    stmt = select(User).join(Role, Role.id == User.role_id).where(User.is_active.is_(True), Role.key.in_(HR_ROLES))
+    return list(db.scalars(stmt.order_by(User.id)).unique())
+
+
 def weekly_due(now: datetime | None = None) -> date | None:
     """The Monday whose email should go out now, or None. Monday from 8 AM, up to the end of Tuesday."""
     local = (now or now_utc()).astimezone(ZoneInfo(get_settings().timezone))
@@ -292,12 +303,62 @@ def queue_weekly(db: Session, now: datetime | None = None) -> int:
         return 0
     got = select(EmailQueue.once_key).where(EmailQueue.once_key.like(f"weekly:{monday}:%"))
     done = {k.rsplit(":", 1)[-1] for k in db.scalars(got) if k}
-    stmt = select(User).join(Role, Role.id == User.role_id).where(User.is_active.is_(True), Role.key.in_(HR_ROLES))
     n = 0
-    for u in db.scalars(stmt.order_by(User.id)).unique():
+    for u in _hr_logins(db):
         if str(u.id) in done or not address(u):
             continue
         mail = weekly_email(db, u)
         if mail is not None and outbox.queue(db, address(u), mail, "weekly", once=f"weekly:{monday}:{u.id}"):
             n += 1
+    return n
+
+
+# ---------------------------------------------------------------- release the passport
+def passport_day(start: date) -> date:
+    """The last day the office is open before the leave starts."""
+    day = start - timedelta(days=1)
+    return day - timedelta(days=1) if day.weekday() == CLOSED_WEEKDAY else day
+
+
+def queue_passport_release(db: Session, now: datetime | None = None) -> int:
+    """From 8 AM on the last open day before an approved leave starts: one email about it to everyone in HR who may
+    see the employee. A leave approved later than that, up to its first day, is still told, right after the approval.
+    Not when the release date is already filled in, nor when the company does not have the passport (No on
+    the employee)."""
+    local = (now or now_utc()).astimezone(ZoneInfo(get_settings().timezone))
+    day = local.date()
+    told_until = day if local.hour >= PASSPORT_HOUR else day - timedelta(days=1)
+    starts = [x for x in (day + timedelta(days=n) for n in range(3)) if passport_day(x) <= told_until]
+    stmt = (
+        select(LeaveRequest)
+        .join(Employee, Employee.id == LeaveRequest.employee_id)
+        .where(
+            LeaveRequest.status == "approved",
+            LeaveRequest.start_date.in_(starts),
+            LeaveRequest.passport_released_on.is_(None),
+            Employee.status == "active",
+            func.coalesce(passports.is_out(day), false()).is_(False),
+        )
+        .order_by(LeaveRequest.start_date, LeaveRequest.id)
+    )
+    going = list(db.scalars(stmt).unique())
+    if not going:
+        return 0
+    s = get_settings()
+    asked = select(EmailQueue.once_key).where(EmailQueue.leave_id.in_([lv.id for lv in going]))
+    done = {k for k in db.scalars(asked) if k}
+    people = [(u, principal_for(u)) for u in _hr_logins(db) if address(u)]
+    n = 0
+    for lv in going:
+        e = lv.employee
+        for u, p in people:
+            once = f"passport:{lv.id}:{lv.start_date}:{u.id}"
+            if once in done or not p.sees_person(e):
+                continue
+            mail = T.passport_release(
+                e.full_name, e.emp_no, _works_as(e), _facts(lv), (lv.start_date - day).days,
+                _url(f"/leaves/{lv.ref}"), s.app_url, s.email_reply_to,
+            )  # fmt: skip
+            if outbox.queue(db, address(u), mail, "passport_release", leave_id=lv.id, once=once):
+                n += 1
     return n

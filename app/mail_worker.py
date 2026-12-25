@@ -1,8 +1,9 @@
 """Sends the automatic emails from inside the app (S, 2026-12-23), so no separate cron job is needed.
 
 Each server process runs one small background thread. Every few seconds it sends the waiting emails; every few
-minutes it looks whether the weekly email is due. The processes do not repeat each other: an email is locked while
-it is sent, and the weekly email of a person can be saved only once for each Monday."""
+minutes it looks whether the weekly email or a passport reminder is due. The processes do not repeat each other: an
+email is locked while it is sent, and the weekly email of a person can be saved only once for each Monday, a passport
+reminder only once for each leave."""
 
 import logging
 import threading
@@ -16,7 +17,9 @@ from app.services import notify, outbox
 
 log = logging.getLogger("uvicorn.error")
 EVERY = 10.0  # seconds
-LOOK_EVERY = 300.0  # seconds, for what depends on the date: the weekly email, a head of department now on leave
+LOOK_EVERY = (
+    300.0  # seconds, for what depends on the date: the weekly email, a passport to release, a head now on leave
+)
 
 
 def allowed() -> bool:
@@ -35,6 +38,7 @@ def look() -> None:
     with SessionLocal() as db:
         notify.heads_no_longer_asked(db)
         notify.queue_weekly(db)
+        notify.queue_passport_release(db)
         db.commit()
 
 
