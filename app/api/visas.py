@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, Query, Response
+from pydantic.alias_generators import to_camel
 from sqlalchemy.orm import Session
 
 from app import schemas as S
@@ -6,6 +7,7 @@ from app.clock import today
 from app.db import get_db
 from app.deps import Principal, require
 from app.errors import forbidden
+from app.rules import form_rules
 from app.services import employees as emp_svc
 from app.services import present
 from app.services import visas as svc
@@ -60,6 +62,17 @@ def update_visit_visa(
     v = svc.update_visit(db, p, svc.get_visit(db, p, visit_id), body)
     db.commit()
     return svc.visit_out(v, today())
+
+
+@router.get("/visit-visas/{visit_id}/joining-form/fields", response_model=S.JoiningFormFields)
+def joining_form_fields(
+    visit_id: int, p: Principal = Depends(require(MANAGE)), db: Session = Depends(get_db)
+) -> S.JoiningFormFields:
+    category = svc.get_visit(db, p, visit_id).category
+    return S.JoiningFormFields(
+        required=[to_camel(field) for field, _ in form_rules.required(category)],
+        workers_only=[] if category else [to_camel(field) for field, _ in form_rules.HOME_BANK],
+    )
 
 
 @router.put("/visit-visas/{visit_id}/joining-form", response_model=S.VisitVisaOut)

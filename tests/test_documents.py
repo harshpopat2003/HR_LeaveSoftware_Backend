@@ -108,3 +108,11 @@ def test_uae_nationals_need_no_residence_visa_or_work_permit(
     assert after["residence_visa"] == before["residence_visa"] - 1
     assert after["work_permit"] == before["work_permit"] - 1
     assert after["passport"] == before["passport"]
+
+
+def test_only_hr_and_the_hr_manager_get_the_daily_pop_up(
+    client: TestClient, as_hr, as_hr_manager, as_admin, as_manager, as_finance
+) -> None:  # type: ignore[no-untyped-def]
+    """S, 2026-12-25: the Passport and ID reminder is for HR and the HR manager, no other role."""
+    for h, sees in ((as_hr, True), (as_hr_manager, True), (as_admin, False), (as_manager, False), (as_finance, False)):
+        assert client.get("/api/v1/auth/me", headers=h).json()["expiryReminder"] is sees

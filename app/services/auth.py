@@ -40,6 +40,7 @@ def me(db: Session, user: User) -> S.MeOut:
         employee_id=user.employee_id,
         leave_approval=user.leave_approval,
         approves_leave=p.approves_leave,
+        expiry_reminder=p.expiry_reminder,
         approves_assets=p.is_admin or p.can("assets.approve") or _asset_approver(user),
         asset_types=sorted(p.asset_types) if p.asset_types is not None else None,
         divisions=sorted(p.divisions) if p.divisions is not None else None,

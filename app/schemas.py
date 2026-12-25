@@ -120,6 +120,7 @@ class MeOut(Camel):
     leave_approval: str | None = None  # manager | hr | finance, or none
     approves_leave: bool = False  # gives a leave approval (or is the System Administrator)
     approves_assets: bool = False  # approves asset hand-overs (assets.approve, or set on an asset category)
+    expiry_reminder: bool = False  # sees the daily passport and ID pop-up (HR and HR manager only)
     asset_types: list[int] | None = None  # S, 2026-12-22: the asset categories this login works with; None = all
     divisions: list[str] | None = None  # S, 2026-12-23: the divisions this login sees; None = all
     # the line under the name in the sidebar: "SPE122 · SALES EXECUTIVE" for an employee's login, else the role
@@ -1331,6 +1332,13 @@ class JoiningForm(CamelIn):
     @classmethod
     def _bank_iban(cls, v: str) -> str:
         return check_bank_account(v)
+
+
+class JoiningFormFields(Camel):
+    """The mandatory fields of the Employee Detail Form, marked with a * on the page."""
+
+    required: list[str]  # names as in JoiningForm
+    workers_only: list[str]  # mandatory only for SPW and SPP, while the category is not chosen yet
 
 
 class EVisaIn(CamelIn):

@@ -53,6 +53,11 @@ class Principal:
         return self.user.role.key == ADMIN_ROLE
 
     @property
+    def expiry_reminder(self) -> bool:
+        """The daily "Passport and ID reminder" pop-up: only HR and the HR manager (S, 2026-12-25)."""
+        return self.user.role.key in HR_ROLES
+
+    @property
     def leave_step(self) -> str | None:
         """The leave approval this person gives: manager | hr | finance, or None."""
         return self.user.leave_approval
@@ -245,6 +250,7 @@ def paging(page: int = Query(1, ge=1, le=100000), size: int = Query(50, ge=1, le
 
 
 ADMIN_ROLE = "administrator"
+HR_ROLES = ("hr", "hr_manager")
 
 
 def require_admin(p: Principal = Depends(current_principal)) -> Principal:

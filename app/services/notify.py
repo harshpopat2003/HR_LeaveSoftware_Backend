@@ -17,13 +17,12 @@ from sqlalchemy.orm import Session
 from app import email_templates as T
 from app.clock import now_utc, today
 from app.config import get_settings
-from app.deps import Principal, Scope, principal_for, scope, visit_check
+from app.deps import HR_ROLES, Principal, Scope, principal_for, scope, visit_check
 from app.models import VISIT_ACTIVE, EmailQueue, Employee, LeaveApproval, LeaveRequest, Role, User, VisitVisa
 from app.rules import leave_rules as R
 from app.services import documents, heads, leaves, outbox, visas
 from app.services.rules import RulesCache
 
-HR_ROLES = ("hr", "hr_manager")
 WEEKLY_WEEKDAY = 0  # Monday
 WEEKLY_HOUR = 8  # in the app's time zone (Dubai)
 WEEKLY_UNTIL = 1  # if the app was down on Monday morning, it still goes out up to the end of Tuesday

@@ -26,6 +26,7 @@ from app import schemas as S
 from app.deps import Principal, company_name_check, ensure_person, visit_check
 from app.errors import conflict, invalid, not_found
 from app.models import VISIT_ACTIVE, Asset, AssetMovement, Cancellation, Employee, VisitVisa
+from app.rules import form_rules
 from app.rules import leave_rules as R
 from app.services import accommodation, audit, files
 from app.services import employees as emp_svc
@@ -230,11 +231,15 @@ def update_visit(db: Session, p: Principal, v: VisitVisa, body: S.VisitVisaIn) -
 
 
 def save_joining_form(db: Session, p: Principal, v: VisitVisa, body: S.JoiningForm) -> VisitVisa:
-    """Saves the Employee Detail Form of a visit visa person (replaces what was there)."""
+    """Saves the Employee Detail Form of a visit visa person (replaces what was there). S, 2026-12-24: only once the
+    mandatory fields are filled."""
     if v.stage == "cancelled":
         raise conflict("This visa was cancelled.")
+    form = body.model_dump(mode="json")
+    if empty := form_rules.missing(form, form_rules.required(v.category)):
+        raise invalid(f"Fill in the mandatory fields: {', '.join(empty)}.")
     before = {"joining_form": v.joining_form}
-    v.joining_form = body.model_dump(mode="json")
+    v.joining_form = form
     v.updated_by = p.id
     db.flush()
     audit.record(db, p.id, "update", "visit_visa", v.id, before=before, after={"joining_form": v.joining_form})
@@ -264,14 +269,18 @@ def evisa_needs(v: VisitVisa) -> list[S.VisitNeed]:
         )
         if not value
     ]  # fmt: skip
+    # a form saved before a field became mandatory is not complete either
+    form = "Not filled yet"
+    if v.joining_form is not None:
+        left = form_rules.missing(v.joining_form, form_rules.REQUIRED)
+        form = f"Missing: {', '.join(left)}" if left else ""
     return [
         S.VisitNeed(
             key="details", label="Job details", done=not empty,
             detail=f"Missing: {', '.join(empty)}" if empty else "",
         ),
         S.VisitNeed(
-            key="form", label="Employee detail form", done=v.joining_form is not None,
-            detail="" if v.joining_form is not None else "Not filled yet",
+            key="form", label="Employee detail form", done=not form, detail=form,
         ),
     ]  # fmt: skip
 
@@ -285,6 +294,14 @@ def move_to_evisa(db: Session, p: Principal, v: VisitVisa, body: S.EVisaIn) -> V
     if v.stage == "open" and missing:
         what = "; ".join(f"{n.label}: {n.detail[0].lower()}{n.detail[1:]}" for n in missing)
         raise conflict(f"Fill these first. {what}.", {"needs": [n.key for n in missing]})
+    # S, 2026-12-24: the home country bank details are mandatory for SPW and SPP
+    bank = form_rules.HOME_BANK if body.category in form_rules.HOME_BANK_CATEGORIES else ()
+    if body.category != v.category and (empty := form_rules.missing(v.joining_form or {}, bank)):
+        raise conflict(
+            f"Mandatory for {PREFIX[body.category]}: {', '.join(empty)}. "
+            "Fill them in on the Employee detail form first.",
+            {"needs": ["form"]},
+        )
     emp_no = body.emp_no.upper()
     if not emp_no:
         if body.country != R.HOME_COUNTRY:

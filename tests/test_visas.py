@@ -8,6 +8,19 @@ from app.models import AuditLog, Cancellation, Employee, FileType, StoredFile, V
 from tests.conftest import company_id
 
 V = "/api/v1/visit-visas"
+# the mandatory fields of the Employee Detail Form (S, 2026-12-24)
+FORM = {
+    "dateOfBirth": "1990-05-04",
+    "gender": "Male",
+    "maritalStatus": "Married",
+    "emergencyContact1": "Wife +91 98250 12345",
+    "homeAddress": "12 Hill Road",
+    "homeCityCountry": "682001, Kochi, India",
+    "passportExpiry": "2031-01-01",
+    "homeBankAccountNo": "123456789012",
+    "homeBankName": "State Bank of India",
+    "homeBankCode": "SBIN0001234",
+}
 PAPERS = ("PASSPORT", "VISA", "LABOUR", "EID", "INSURANCE")  # required, with an expiry date
 
 
@@ -19,7 +32,7 @@ def to_evisa(client: TestClient, h: dict[str, str], db: Session, visit_id: int, 
         setattr(row, k, getattr(row, k) or val)
     row.joining_date = row.joining_date or date(2026, 11, 12)
     db.flush()
-    assert client.put(f"{V}/{visit_id}/joining-form", json={}, headers=h).status_code == 200
+    assert client.put(f"{V}/{visit_id}/joining-form", json=FORM, headers=h).status_code == 200
     r = client.post(f"{V}/{visit_id}/e-visa", json={"category": "B", **extra}, headers=h)
     assert r.status_code == 200, r.text
     add_papers(db, visit_id)
@@ -243,20 +256,14 @@ def test_load_visas_once(db: Session) -> None:
 def test_joining_form(client: TestClient, as_hr: dict[str, str]) -> None:
     v = _visit(client, as_hr)
     assert v["joiningForm"] is None
-    form = {
-        "dateOfBirth": "1990-05-04",
-        "gender": "Male",
-        "maritalStatus": "Married",
+    form = FORM | {
         "visaType": "Employment",
         "visaIssuedAt": "Sharjah",
-        "emergencyContact1": "Wife +91 98250 12345",
         "bankMode": "WPS",
         "bankName": "ADCB",
         "bankIban": "AE07 0331 2345 6789 0123 456",
         "dependants": [{"name": "Anu", "relation": "Wife", "age": "30", "profession": ""}],
-        "homeBankAccountNo": "123456789012",  # S, 2026-12-22: home country bank on the detail form
-        "homeBankCode": "SBIN0001234",
-        "homeBankCurrency": "INR",
+        "homeBankCurrency": "INR",  # S, 2026-12-22: home country bank on the detail form
     }
     r = client.put(f"{V}/{v['id']}/joining-form", headers=as_hr, json=form)
     assert r.status_code == 200, r.text
@@ -267,8 +274,50 @@ def test_joining_form(client: TestClient, as_hr: dict[str, str]) -> None:
     again = client.get(f"{V}/{v['id']}", headers=as_hr).json()
     assert again["joiningForm"]["visaType"] == "Employment"
     # a wrong IBAN is refused
-    bad = client.put(f"{V}/{v['id']}/joining-form", headers=as_hr, json={"bankIban": "AE070331234567890123457"})
+    bad = client.put(f"{V}/{v['id']}/joining-form", headers=as_hr, json=FORM | {"bankIban": "AE070331234567890123457"})
     assert bad.status_code == 422
+
+
+def test_joining_form_mandatory_fields(client: TestClient, as_hr: dict[str, str], db: Session) -> None:
+    """S, 2026-12-24: the page marks the mandatory fields with a *, and the form is saved only with all of them. The
+    home country bank details are mandatory only for SPW and SPP, which is chosen on the move to E-Visa."""
+    v = _visit(client, as_hr)
+    path = f"{V}/{v['id']}"
+    bank = {"homeBankAccountNo", "homeBankName", "homeBankCode"}
+    everyone = {k: x for k, x in FORM.items() if k not in bank}
+    fields = client.get(f"{path}/joining-form/fields", headers=as_hr).json()
+    assert set(fields["required"]) == set(everyone) and set(fields["workersOnly"]) == bank
+    for field in everyone:
+        r = client.put(f"{path}/joining-form", json={k: x for k, x in FORM.items() if k != field}, headers=as_hr)
+        assert r.status_code == 422 and "mandatory" in r.json()["error"]["message"], field
+    r = client.put(f"{path}/joining-form", json=FORM | {"homeAddress": "   "}, headers=as_hr)
+    assert r.status_code == 422 and r.json()["error"]["message"] == "Fill in the mandatory fields: home address."
+
+    def form_need() -> dict:
+        return next(n for n in client.get(path, headers=as_hr).json()["needs"] if n["key"] == "form")
+
+    # a form saved earlier with one of them empty is not enough for E-Visa any more
+    row = db.get(VisitVisa, v["id"])
+    assert row is not None
+    row.joining_form = {"gender": "Male"}
+    db.flush()
+    assert not form_need()["done"] and form_need()["detail"].startswith("Missing: date of birth, marital status")
+    # without the bank details: saved, and fine for SPE, but not for SPW or SPP
+    assert client.put(f"{path}/joining-form", json=everyone, headers=as_hr).status_code == 200
+    assert form_need()["done"] and form_need()["detail"] == ""
+    for category, prefix in (("B", "SPW"), ("C", "SPP")):
+        r = client.post(f"{path}/e-visa", json={"category": category}, headers=as_hr)
+        assert r.status_code == 409 and f"Mandatory for {prefix}: home country bank" in r.json()["error"]["message"]
+    assert client.post(f"{path}/e-visa", json={"category": "A"}, headers=as_hr).status_code == 200
+    fields = client.get(f"{path}/joining-form/fields", headers=as_hr).json()
+    assert set(fields["required"]) == set(everyone) and fields["workersOnly"] == []
+    # changed to a worker later: the same rule
+    assert client.post(f"{path}/e-visa", json={"category": "B"}, headers=as_hr).status_code == 409
+    assert client.put(f"{path}/joining-form", json=FORM, headers=as_hr).status_code == 200
+    assert client.post(f"{path}/e-visa", json={"category": "B"}, headers=as_hr).status_code == 200
+    fields = client.get(f"{path}/joining-form/fields", headers=as_hr).json()
+    assert set(fields["required"]) == set(FORM) and fields["workersOnly"] == []
+    assert client.put(f"{path}/joining-form", json=everyone, headers=as_hr).status_code == 422
 
 
 def test_next_number_ignores_longer_prefixes(client: TestClient, as_hr: dict[str, str], db: Session) -> None:

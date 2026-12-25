@@ -12,14 +12,14 @@ from app.models import Company, Employee, FileType, VisitVisa
 from app.services.storage import LocalStorage
 from tests.conftest import company_id
 from tests.test_files import storage, upload  # noqa: F401 - storage is a fixture
-from tests.test_visas import PAPERS, V, _visit, add_papers
+from tests.test_visas import FORM, PAPERS, V, _visit, add_papers
 
 API = "/api/v1"
 Headers = dict[str, str]
 
 
 def _form(client: TestClient, h: Headers, vid: int, **extra: object) -> None:
-    assert client.put(f"{V}/{vid}/joining-form", json=extra, headers=h).status_code == 200
+    assert client.put(f"{V}/{vid}/joining-form", json=FORM | extra, headers=h).status_code == 200
 
 
 def _emp(client: TestClient, h: Headers, db: Session, emp_no: str, **extra: object) -> dict[str, Any]:
