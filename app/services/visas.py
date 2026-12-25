@@ -28,7 +28,7 @@ from app.errors import conflict, invalid, not_found
 from app.models import VISIT_ACTIVE, Asset, AssetMovement, Cancellation, Employee, VisitVisa
 from app.rules import form_rules
 from app.rules import leave_rules as R
-from app.services import accommodation, audit, files
+from app.services import accommodation, audit, files, heads
 from app.services import employees as emp_svc
 from app.services.rules import effective
 
@@ -395,6 +395,7 @@ def convert(db: Session, p: Principal, v: VisitVisa, body: S.EmployeeCreate) -> 
                                                     AssetMovement.status == "pending")):  # fmt: skip
         m.from_visit_visa_id, m.from_employee_id = None, e.id
     v.stage, v.employee_id, v.emp_no, v.updated_by = "converted", e.id, e.emp_no, p.id
+    heads.made_employee(db, v, e)  # S, 2026-12-25: their team moves with them
     files.move_to_employee(db, v.id, e.id)
     db.flush()
     audit.record(db, p.id, "convert", "visit_visa", v.id, after={"employee_id": e.id, "emp_no": e.emp_no})
@@ -479,7 +480,11 @@ def _cancel(db: Session, p: Principal, v: VisitVisa, body: S.CancelVisitVisaIn) 
     v.stage, v.updated_by = "cancelled", p.id
     v.accommodation_id = v.accommodation_room_id = None
     db.flush()
-    audit.record(db, p.id, "cancel", "visit_visa", v.id, after={"cancellation_id": c.id})
+    team = heads.visa_cancelled(db, v)
+    after: dict[str, Any] = {"cancellation_id": c.id}
+    if team:
+        after["was_head_of"] = team
+    audit.record(db, p.id, "cancel", "visit_visa", v.id, after=after)
     return c
 
 

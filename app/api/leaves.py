@@ -29,7 +29,8 @@ def _out(p: Principal, lv: LeaveRequest) -> S.LeaveOut:
     if lv.status == "pending" and p.can(svc.STAND_IN):
         now = svc.open_steps(db, lv)
         for s in out.approvals:
-            s.in_place = s.status == "waiting" and s.step in now and svc.in_place(db, p, lv, s.step, s.head_id)
+            head = (s.head_kind, s.head_id) if s.head_id is not None else None
+            s.in_place = s.status == "waiting" and s.step in now and svc.in_place(db, p, lv, s.step, head)
     return out
 
 
@@ -194,9 +195,8 @@ def approve_leave(
     """Signs the Manager, HR or Finance approval (body.step), or every open step this login can sign."""
     lv = svc.get(db, p, leave_id)
     before = svc.open_steps(db, lv)
-    lv = svc.approve(
-        db, p, lv, body.note if body else "", body.step if body else None, body, body.head_id if body else None
-    )
+    head = (body.head_kind, body.head_id) if body and body.head_id is not None else None
+    lv = svc.approve(db, p, lv, body.note if body else "", body.step if body else None, body, head)
     notify.leave_moved(db, lv, before)
     db.commit()
     return _out(p, lv)

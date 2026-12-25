@@ -303,25 +303,26 @@ def signable_steps(db: Session, p: Principal, lv: LeaveRequest) -> list[str]:
         return can_open
     if any(a.decided_by == p.id for a in lv.approvals) and not p.can(STAND_IN):
         return []  # the same person cannot approve for two departments, unless they may do it in someone's place
-    if p.user.employee_id is not None and p.user.employee_id == lv.employee_id:
+    me = heads.login_key(p.user)
+    if me == heads.key(lv.employee):
         return []  # S, 2026-12-22: approvers sign in with their own employee code; nobody approves their own leave
     if "hod" in can_open:
-        mine = p.can(heads.HEAD_PERMISSION) and p.user.employee_id in {h.id for h in heads.waiting(db, lv)}
+        mine = p.can(heads.HEAD_PERMISSION) and me in {heads.key(h) for h in heads.waiting(db, lv)}
         return ["hod"] if mine else []
     st = p.leave_step
     return [st] if st and st in can_open else []
 
 
-def in_place(db: Session, p: Principal, lv: LeaveRequest, step: str | None, head_id: int | None = None) -> bool:
+def in_place(db: Session, p: Principal, lv: LeaveRequest, step: str | None, head: heads.HeadKey | None = None) -> bool:
     """S, 2026-12-25: the HR manager may give an approval that waits for someone else, for example a head of department
     who went on leave after the request was made. In the usual order, one at a time, and never on their own leave."""
     if p.is_admin or not p.can(STAND_IN) or step not in open_steps(db, lv):
         return False
-    me = p.user.employee_id
-    if me is not None and me == lv.employee_id:
+    me = heads.login_key(p.user)
+    if me == heads.key(lv.employee):
         return False
     own = step in signable_steps(db, p, lv)
-    return not own or (step == "hod" and head_id is not None and head_id != me)
+    return not own or (step == "hod" and head is not None and head != me)
 
 
 def updatable_parts(p: Principal, lv: LeaveRequest) -> list[str]:
@@ -351,7 +352,8 @@ def _steps(db: Session, p: Principal, lv: LeaveRequest, step: str | None) -> lis
     can_sign = signable_steps(db, p, lv)
     if step is not None:
         now = open_steps(db, lv)
-        mine = step == "hod" and any(a.head_id == p.user.employee_id for a in lv.approvals if a.head_id is not None)
+        me = heads.login_key(p.user)
+        mine = step == "hod" and me is not None and me in {heads.approval_key(a) for a in lv.approvals}
         if (mine and not p.is_admin) or (step not in now and step in {a.step for a in lv.approvals}):
             raise conflict(f"The {labels[step]} approval is already given.")
         if step not in can_sign:
@@ -404,15 +406,15 @@ def _waiting_for(db: Session, lv: LeaveRequest) -> str:
     return "waiting for " + " and ".join(labels[k] for k in open_steps(db, lv))
 
 
-def _absent_head(db: Session, lv: LeaveRequest, head_id: int | None) -> Employee:
+def _absent_head(db: Session, lv: LeaveRequest, head: heads.HeadKey | None) -> heads.Head:
     """The head of department someone approves for. With several still waiting, it must be said which one."""
     waiting = heads.waiting(db, lv)
-    if head_id is None and len(waiting) == 1:
+    if head is None and len(waiting) == 1:
         return waiting[0]
-    head = next((h for h in waiting if h.id == head_id), None)
-    if head is None:
+    found = next((h for h in waiting if heads.key(h) == head), None)
+    if found is None:
         raise invalid("Choose the head of department you approve for.", {"field": "headId"})
-    return head
+    return found
 
 
 def _sign(
@@ -422,19 +424,20 @@ def _sign(
     steps: list[str],
     status: str,
     note: str,
-    absent: Employee | None = None,
+    absent: heads.Head | None = None,
 ) -> LeaveRequest:
     at = now_utc()
     for st in steps:
         # a head of department gives their own approval; the System Administrator gives it for every head still waiting
-        whose: list[int | None] = [None]
         if st == "hod":
-            me = absent.id if absent else p.user.employee_id
-            whose = [h.id for h in heads.waiting(db, lv) if p.is_admin or h.id == me]
-        for h in whose:
-            lv.approvals.append(
-                LeaveApproval(step=st, head_id=h, status=status, note=note, decided_by=p.id, decided_at=at)
-            )
+            me = heads.key(absent) if absent else heads.login_key(p.user)
+            whose = [h for h in heads.waiting(db, lv) if p.is_admin or heads.key(h) == me]
+            rows = [heads.approval_of(h, status=status, note=note) for h in whose]
+        else:
+            rows = [LeaveApproval(step=st, status=status, note=note)]
+        for a in rows:
+            a.decided_by, a.decided_at = p.id, at
+            lv.approvals.append(a)
     db.flush()
     for st in steps:
         audit.record(
@@ -460,15 +463,15 @@ def approve(
     note: str,
     step: str | None = None,
     body: S.StepPartIn | None = None,
-    head_id: int | None = None,
+    head: heads.HeadKey | None = None,
 ) -> LeaveRequest:
     """Signs this login's approval step(s) with what HR / Finance fill in. The leave turns approved once every
     step approved: every head of department (if any), HR, Finance and Manager."""
     _lock_pending(db, lv)
     absent = None
-    if step is not None and in_place(db, p, lv, step, head_id):
+    if step is not None and in_place(db, p, lv, step, head):
         steps = [step]
-        absent = _absent_head(db, lv, head_id) if step == "hod" else None
+        absent = _absent_head(db, lv, head) if step == "hod" else None
         note = f"In place of {absent.full_name if absent else dict(R.APPROVAL_STEPS)[step]}. {note}".strip()
     else:
         steps = _steps(db, p, lv, step)

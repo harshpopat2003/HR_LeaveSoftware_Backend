@@ -165,7 +165,7 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         "own",
         "Their own account",
-        "For a login made from an employee code: the My pages.",
+        "For a login made from an employee code: the My pages. A visit visa person with it sees only My team.",
         (
             Item(
                 "self.view",
@@ -207,7 +207,8 @@ def how_it_works(permissions: set[str], limited: bool) -> list[tuple[str, str, s
         return []
     out = [
         (
-            "Give this role to the person's own login, made from their employee code. They keep the one login.",
+            "Give this role to the person's own login, made from their employee code. They keep the one login."
+            + (" A visit visa person can have it too: they see only My team." if "team.leaves" in permissions else ""),
             "Users",
             "/settings/users",
         )

@@ -1,10 +1,12 @@
-"""Heads of department (S, 2026-12-12): who heads which employees, and the head's own team pages.
+"""Heads of department (S, 2026-12-12): who heads which employees, and the head's own team pages. A head is an employee
+or, since 2026-12-25, someone on a visit visa.
 
-Assigning (team.assign: System Administrator, Manager, HR, Finance): GET /heads, PUT /heads/{employee_id}/team.
+Assigning (team.assign: System Administrator, Manager, HR, Finance): GET /heads, PUT /heads/{head_id}/team.
 The head's pages (team.leaves, their own login): GET /self/team, approve or reject a team leave first, and record a
 leave for a team member, which is approved by them at once and goes on to HR and Finance, then the Manager."""
 
 from datetime import timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
@@ -14,9 +16,9 @@ from app import clock
 from app import schemas as S
 from app.api.leaves import list_leave_types
 from app.db import get_db
-from app.deps import Principal, ensure_person, require, scope
+from app.deps import Principal, require, scope, visit_check
 from app.errors import conflict, invalid, not_found
-from app.models import Company, Employee, LeaveApproval, LeaveRequest
+from app.models import Company, Employee, LeaveRequest, VisitVisa
 from app.services import audit, facts, heads, notify, present
 from app.services import employees as emp_svc
 from app.services import leaves as leave_svc
@@ -39,18 +41,47 @@ def _person(e: Employee) -> S.TeamPerson:
     )
 
 
+def _head(h: heads.Head) -> S.TeamPerson:
+    if isinstance(h, Employee):
+        return _person(h)
+    return S.TeamPerson(
+        id=h.id,
+        ref=h.ref,
+        emp_no=h.code,
+        name=h.full_name,
+        designation=h.designation,
+        department=h.department,
+        branch="",
+        company=h.company,
+        division=h.division.strip(),
+        kind="visit_visa",
+    )
+
+
+def _sees_head(db: Session, p: Principal, h: heads.Head) -> bool:
+    return visit_check(db, p)(h) if isinstance(h, VisitVisa) else p.sees_person(h)
+
+
 # ---------------------------------------------------------------- assigning
 @router.get("/heads", response_model=list[S.HeadOut])
 def list_heads(p: Principal = Depends(require("team.assign")), db: Session = Depends(get_db)) -> list[S.HeadOut]:
     """Every head of department (a login with the Head of department role) with the employees assigned to them."""
     out = []
-    for u in heads.head_logins(db):
-        h = db.get(Employee, u.employee_id)
-        if h is None or not p.sees_person(h):
+    shown = set()
+    # someone just made an employee can have two logins for a while: listed once, with the one of the employee code
+    for u in sorted(heads.head_logins(db), key=lambda x: (x.full_name, x.employee_id is None)):
+        k = heads.login_key(u)
+        h = heads.person(db, k)
+        if k is None or h is None or k in shown or not _sees_head(db, p, h):
             continue
-        team = [e for e in heads.team_of(db, h.id) if p.sees_person(e)]
-        out.append(S.HeadOut(head=_person(h), username=u.username, team=[_person(e) for e in team]))
+        shown.add(k)
+        out.append(_head_out(db, p, h, u.username))
     return out
+
+
+def _head_out(db: Session, p: Principal, h: heads.Head, username: str) -> S.HeadOut:
+    team = [_person(e) for e in heads.team_of(db, heads.key(h)) if p.sees_person(e)]
+    return S.HeadOut(head=_head(h), username=username, team=team)
 
 
 @router.get("/heads/missing", response_model=S.NoHeadOut)
@@ -86,56 +117,60 @@ def without_head(
     )
 
 
-@router.put("/heads/{employee_id}/team", response_model=S.HeadOut)
+@router.put("/heads/{head_id}/team", response_model=S.HeadOut)
 def set_team(
-    employee_id: int,
+    head_id: int,
     body: S.HeadTeamIn,
+    kind: Literal["employee", "visit_visa"] = "employee",
     p: Principal = Depends(require("team.assign")),
     db: Session = Depends(get_db),
 ) -> S.HeadOut:
     """Sets the employees this head of department approves leave for. An employee can have several heads: adding
     them here keeps their other heads, and all of them approve (S, 2026-12-24)."""
-    if not heads.is_head(db, employee_id):
+    k = (kind, head_id)
+    h = heads.person(db, k)
+    if h is None or not heads.is_head(db, k) or not _sees_head(db, p, h):
         raise not_found("Head of department")
-    h = db.get(Employee, employee_id)
-    assert h is not None
-    ensure_person(p, h, "Head of department")
     want = set(body.employee_ids)
-    if employee_id in want:
+    if kind == "employee" and head_id in want:
         raise invalid("A head of department cannot head themselves.", {"field": "employeeIds"})
     found = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_(want))).unique()} if want else {}
     if len(found) != len(want) or not all(p.sees_person(e) for e in found.values()):
         raise invalid("One of the employees was not found.", {"field": "employeeIds"})
-    current = {e.id for e in heads.team_of(db, h.id)}
-    for e in heads.team_of(db, h.id):
+    team = heads.team_of(db, k)
+    current = {e.id for e in team}
+    for e in team:
         if e.id not in want and p.sees_person(e):  # people the login does not see stay in the team
-            e.heads.remove(h)
+            heads.remove(e, h)
     added = [e for e in found.values() if e.id not in current]
     for e in added:
-        e.heads.append(h)
+        heads.add(e, h)
     db.flush()
     notify.head_added(db, h, added)
+    out = _head(h)
     audit.record(
-        db, p.id, "update", "employee", h.id, h.company_id,
-        label=f"Team of head of department {h.emp_no} {h.full_name}: {len(want)} employees",
+        db, p.id, "update", kind, h.id, h.company_id if isinstance(h, Employee) else None,
+        label=f"Team of head of department {out.emp_no} {out.name}: {len(want)} employees",
     )  # fmt: skip
     db.commit()
-    u = next(x for x in heads.head_logins(db) if x.employee_id == h.id)
-    team = [e for e in heads.team_of(db, h.id) if p.sees_person(e)]
-    return S.HeadOut(head=_person(h), username=u.username, team=[_person(e) for e in team])
+    u = next(x for x in heads.head_logins(db) if heads.login_key(x) == k)
+    return _head_out(db, p, h, u.username)
 
 
 # ---------------------------------------------------------------- the head's own pages
-def _me(db: Session, p: Principal) -> Employee:
-    e = db.get(Employee, p.user.employee_id) if p.user.employee_id else None
-    if e is None:
+OWN_LEAVE = "To apply for your own leave, contact HR."  # S, 2026-12-25: the app has no leave of visit visa people
+
+
+def _me(p: Principal) -> heads.HeadKey:
+    k = heads.login_key(p.user)
+    if k is None:
         raise not_found("Your employee record")
-    return e
+    return k
 
 
-def _member(db: Session, me: Employee, employee_id: int) -> Employee:
+def _member(db: Session, me: heads.HeadKey, employee_id: int) -> Employee:
     e = db.get(Employee, employee_id)
-    if e is None or not heads.heads_of(me.id, e):
+    if e is None or not heads.heads_of(me, e):
         raise not_found("Employee")  # someone outside the team is not shown
     return e
 
@@ -175,9 +210,9 @@ def _team_leave(db: Session, p: Principal, lv: LeaveRequest, rules: RulesCache, 
 def my_team(p: Principal = Depends(require("team.leaves")), db: Session = Depends(get_db)) -> S.TeamOut:
     """The head's team: leave waiting for their approval, every team leave of the last 90 days and ahead, and who is
     away today."""
-    me = _me(db, p)
-    team = heads.team_of(db, me.id)
-    ids = [e.id for e in team if e.id != me.id]
+    me = _me(p)
+    team = [e for e in heads.team_of(db, me) if heads.key(e) != me]
+    ids = [e.id for e in team]
     t = clock.today()
     rows = (
         list(
@@ -206,7 +241,8 @@ def my_team(p: Principal = Depends(require("team.leaves")), db: Session = Depend
     return S.TeamOut(
         waiting=[x for x in leaves if x.can_decide],
         leaves=recent,
-        members=[S.TeamMemberOut(person=_person(e), away=away.get(e.id)) for e in team if e.id != me.id],
+        members=[S.TeamMemberOut(person=_person(e), away=away.get(e.id)) for e in team],
+        own_leave=OWN_LEAVE if p.user.visit_visa_id is not None else "",
     )
 
 
@@ -214,9 +250,9 @@ def my_team(p: Principal = Depends(require("team.leaves")), db: Session = Depend
 def approve_team_leave(
     leave_id: int, body: S.DecisionIn, p: Principal = Depends(require("team.leaves")), db: Session = Depends(get_db)
 ) -> S.TeamLeaveOut:
-    me = _me(db, p)
+    me = _me(p)
     lv = db.get(LeaveRequest, leave_id)
-    if lv is None or not heads.heads_of(me.id, lv.employee):
+    if lv is None or not heads.heads_of(me, lv.employee):
         raise not_found("Leave")
     before = leave_svc.open_steps(db, lv)
     lv = leave_svc.approve(db, p, lv, body.note, "hod")
@@ -229,9 +265,9 @@ def approve_team_leave(
 def reject_team_leave(
     leave_id: int, body: S.DecisionIn, p: Principal = Depends(require("team.leaves")), db: Session = Depends(get_db)
 ) -> S.TeamLeaveOut:
-    me = _me(db, p)
+    me = _me(p)
     lv = db.get(LeaveRequest, leave_id)
-    if lv is None or not heads.heads_of(me.id, lv.employee):
+    if lv is None or not heads.heads_of(me, lv.employee):
         raise not_found("Leave")
     lv = leave_svc.reject(db, p, lv, body.note, "hod")
     db.commit()
@@ -244,7 +280,7 @@ def team_leave_form(
 ) -> S.TeamLeaveForm:
     """What the head needs to record a leave for a team member: their job facts, balances, the leave types and the
     colleagues who could cover."""
-    e = _member(db, _me(db, p), employee_id)
+    e = _member(db, _me(p), employee_id)
     t = clock.today()
     rules = RulesCache(db)
     b = facts.load(db, [e.id], tickets=False)[e.id]
@@ -271,7 +307,7 @@ def team_leave_form(
 def preview_team_leave(
     body: S.TeamLeaveIn, p: Principal = Depends(require("team.leaves")), db: Session = Depends(get_db)
 ) -> S.ValidationOut:
-    e = _member(db, _me(db, p), body.employee_id)
+    e = _member(db, _me(p), body.employee_id)
     lt = leave_svc.leave_type(db, body.leave_type)
     v = leave_svc.validate(db, e, lt.code, body.start_date, body.end_date)
     if body.end_date < body.start_date:
@@ -286,7 +322,7 @@ def record_team_leave(
 ) -> S.LeaveSaved:
     """Records a leave for a team member. The head's approval is given at once (S, 2026-12-12). The employee's other
     heads of department still approve it (S, 2026-12-24); then HR and Finance, and the Manager at the end."""
-    me = _me(db, p)
+    me = _me(p)
     e = _member(db, me, body.employee_id)
     if e.status != "active":
         raise conflict("Only active employees can have leave recorded here. Ask HR.")
@@ -294,9 +330,10 @@ def record_team_leave(
         raise invalid("The last day is before the first day.", {"field": "endDate"})
     leave_svc.check_cover(db, e, body.alternate_employee_id, body.alternate_visit_visa_id)
     lv, warnings = leave_svc.create(db, p, e, S.LeaveIn(**body.model_dump()))
-    own = next((a for a in lv.approvals if a.head_id == me.id), None)  # passed over: they are on leave themselves
+    # already there when they are on leave themselves (passed over)
+    own = next((a for a in lv.approvals if heads.approval_key(a) == me), None)
     if own is None:
-        own = LeaveApproval(step="hod", head_id=me.id)
+        own = heads.approval_of(heads.person(db, me))
         lv.approvals.append(own)
     own.status, own.note = "approved", "Recorded by the head of department"
     own.decided_by, own.decided_at = p.id, clock.now_utc()

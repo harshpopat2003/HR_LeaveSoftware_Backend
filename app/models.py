@@ -215,6 +215,11 @@ class Employee(Tracked, Base):
         lazy="select",
     )
 
+    # and those who are still on a visit visa (S, 2026-12-25): they move to `heads` when made an employee
+    visit_heads: Mapped[list["VisitVisa"]] = relationship(
+        secondary="employee_visit_heads", order_by="VisitVisa.code", lazy="select"
+    )
+
     @property
     def full_name(self) -> str:
         return self.legal_name or f"{self.first_name} {self.last_name}".strip()
@@ -226,6 +231,13 @@ employee_heads = Table(
     Column("employee_id", BigInteger, ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True),
     Column("head_id", BigInteger, ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True, index=True),
     CheckConstraint("employee_id <> head_id", name="ck_employee_heads_other"),
+)
+
+employee_visit_heads = Table(
+    "employee_visit_heads",
+    Base.metadata,
+    Column("employee_id", BigInteger, ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True),
+    Column("visit_visa_id", BigInteger, ForeignKey("visit_visas.id", ondelete="CASCADE"), primary_key=True, index=True),
 )
 
 
@@ -344,7 +356,15 @@ class LeaveApproval(Base):
     __table_args__ = (
         Index("ux_leave_approvals_step", "leave_id", "step", unique=True, postgresql_where=text("step <> 'hod'")),
         Index("ux_leave_approvals_head", "leave_id", "head_id", unique=True, postgresql_where=text("step = 'hod'")),
+        Index(
+            "ux_leave_approvals_visit_head",
+            "leave_id",
+            "head_visit_visa_id",
+            unique=True,
+            postgresql_where=text("step = 'hod'"),
+        ),
         CheckConstraint("status IN ('approved', 'rejected', 'skipped')", name="ck_leave_approvals_status"),
+        CheckConstraint("num_nonnulls(head_id, head_visit_visa_id) <= 1", name="ck_leave_approvals_one_head"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     leave_id: Mapped[int] = mapped_column(
@@ -355,6 +375,10 @@ class LeaveApproval(Base):
     head_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("employees.id", ondelete="SET NULL", name="fk_leave_approvals_head")
     )
+    # or the head of department on a visit visa (S, 2026-12-25)
+    head_visit_visa_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("visit_visas.id", ondelete="SET NULL", name="fk_leave_approvals_visit_head")
+    )
     status: Mapped[str] = mapped_column(String(10), nullable=False)
     note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
@@ -362,6 +386,7 @@ class LeaveApproval(Base):
     leave: Mapped[LeaveRequest] = relationship(back_populates="approvals")
     decider: Mapped["User | None"] = relationship(lazy="joined")
     head: Mapped["Employee | None"] = relationship(lazy="select")
+    visit_head: Mapped["VisitVisa | None"] = relationship(lazy="select")
 
 
 class LeaveAdjustment(Tracked, Base):

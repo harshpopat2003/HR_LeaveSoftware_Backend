@@ -98,6 +98,12 @@ def _own_login(role: Role) -> bool:
     return role.key == EMPLOYEE_ROLE or ("self.view" in keys and "dashboard.view" not in keys)
 
 
+def _needs_employee(role: Role) -> bool:
+    """Roles a visit visa person cannot have: their pages show an employee record. A head of department works without
+    one: they see only their team (S, 2026-12-25)."""
+    return _own_login(role) and "team.leaves" not in {x.key for x in role.permissions}
+
+
 def _link_employee(db: Session, u: User, role: Role, employee_id: int | None) -> None:
     """A login made from an employee code belongs to that employee (one login per employee); its username is the
     code. An employee's own login (Employee, Head of department) must be one of these. Email logins (owners, visit
@@ -185,7 +191,7 @@ def create_user(
     elif body.visit_visa_id is not None:
         if body.employee_id is not None:
             raise invalid("Choose the employee or the visit visa person, not both.", {"field": "employeeId"})
-        if _own_login(role):
+        if _needs_employee(role):
             raise invalid(
                 f"A {role.name} login needs an employee record. Give a visit visa person another role, or add the "
                 "login once they are an employee.",
@@ -250,7 +256,7 @@ def update_user(
     if changes.get("role_id"):
         u.role_id = _role(db, changes["role_id"]).id
         u.role_checked = True  # the System Administrator assigned the role (S, 2026-12-21)
-    if u.visit_visa_id is not None and changes.get("role_id") and _own_login(_role(db, changes["role_id"])):
+    if u.visit_visa_id is not None and changes.get("role_id") and _needs_employee(_role(db, changes["role_id"])):
         raise invalid(f"A {_role(db, changes['role_id']).name} login needs an employee record.", {"field": "roleId"})
     if "employee_id" in changes and changes["employee_id"] != u.employee_id:
         raise invalid(

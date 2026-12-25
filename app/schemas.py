@@ -117,6 +117,7 @@ class MeOut(Camel):
     preferences: Preferences = Preferences()
     menu: MenuState = MenuState()
     employee_id: int | None = None  # the employee this login belongs to (Employee role)
+    team_only: bool = False  # a head of department on a visit visa: sees My team and nothing else (S, 2026-12-25)
     leave_approval: str | None = None  # manager | hr | finance, or none
     approves_leave: bool = False  # gives a leave approval (or is the System Administrator)
     approves_assets: bool = False  # approves asset hand-overs (assets.approve, or set on an asset category)
@@ -700,6 +701,7 @@ class TeamPerson(Camel):
     branch: str
     company: str
     division: str
+    kind: Literal["employee", "visit_visa"] = "employee"  # a head of department can be on a visit visa
 
 
 class HeadOut(Camel):
@@ -802,6 +804,7 @@ class DecisionIn(StepPartIn):
     note: str = Field("", max_length=2000)
     step: str | None = None  # manager | hr | finance; empty = every open step this login can sign
     head_id: int | None = None  # step hod, approving in someone's place: which head of department
+    head_kind: Literal["employee", "visit_visa"] = "employee"
 
 
 class RejectIn(CamelIn):
@@ -816,6 +819,7 @@ class LeaveStepOut(Camel):
     label: str
     person: str = ""  # step hod: which head of department (an employee can have several, S, 2026-12-24)
     head_id: int | None = None
+    head_kind: Literal["employee", "visit_visa"] = "employee"  # S, 2026-12-25: a head can be on a visit visa
     in_place: bool = False  # waits for someone else, and the signed-in login may approve it in their place
     status: str  # waiting | approved | rejected | skipped
     decided_by: str | None = None
@@ -909,6 +913,7 @@ class TeamOut(Camel):
     waiting: list[TeamLeaveOut]
     leaves: list[TeamLeaveOut]
     members: list[TeamMemberOut]
+    own_leave: str = ""  # a head on a visit visa: how they ask for their own leave (S, 2026-12-25)
 
 
 class TeamLeaveForm(Camel):

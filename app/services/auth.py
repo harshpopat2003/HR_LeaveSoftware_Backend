@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app import schemas as S
 from app.clock import now_utc
 from app.config import get_settings
-from app.deps import principal_for, visible_companies
+from app.deps import Principal, principal_for, visible_companies
 from app.errors import AppError
 from app.models import Company, RefreshToken, User
 from app.security import create_access_token, hash_password, hash_token, new_refresh_token, verify_password
@@ -38,6 +38,7 @@ def me(db: Session, user: User) -> S.MeOut:
         preferences=_prefs(user),
         menu=_menu(user),
         employee_id=user.employee_id,
+        team_only=_team_only(p),
         leave_approval=user.leave_approval,
         approves_leave=p.approves_leave,
         expiry_reminder=p.expiry_reminder,
@@ -67,9 +68,16 @@ def _asset_approver(user: User) -> bool:
     )
 
 
+def _team_only(p: Principal) -> bool:
+    """A head of department on a visit visa: there is no employee record, so no pages of their own."""
+    return p.user.visit_visa_id is not None and p.can("team.leaves") and not p.can("dashboard.view")
+
+
 def _subtitle(user: User) -> str:
     e = user.employee
     if e is None:
+        if user.visit_visa is not None and _team_only(principal_for(user)):
+            return f"{user.visit_visa.code} · Visit visa"
         return user.role.name
     return " · ".join(x for x in (e.emp_no, e.designation) if x)
 

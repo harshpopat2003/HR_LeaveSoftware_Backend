@@ -14,6 +14,7 @@ from app.models import (
     LeaveApproval,
     LeaveRequest,
     User,
+    VisitVisa,
 )
 from app.rules import leave_rules as R
 from app.services import accommodation
@@ -202,19 +203,20 @@ def approval_steps(lv: LeaveRequest) -> list[S.LeaveStepOut]:
         return []
     db = object_session(lv)
 
-    def out(key: str, a: LeaveApproval | None, person: Employee | None = None) -> S.LeaveStepOut:
+    def out(key: str, a: LeaveApproval | None, person: Employee | VisitVisa | None = None) -> S.LeaveStepOut:
         return S.LeaveStepOut(
             step=key,
             label=dict(R.APPROVAL_STEPS)[key],
             person=person.full_name if person else "",
             head_id=person.id if person else None,
+            head_kind="visit_visa" if isinstance(person, VisitVisa) else "employee",
             status=a.status if a else "waiting",
             decided_by=a.decider.full_name if a and a.decider else None,
             decided_at=a.decided_at if a else None,
             note=a.note if a else "",
         )
 
-    steps = [out("hod", a, a.head) for a in lv.approvals if a.step == "hod"]
+    steps = [out("hod", a, a.head or a.visit_head) for a in lv.approvals if a.step == "hod"]
     steps += [out("hod", None, h) for h in (heads.waiting(db, lv) if db is not None else [])]
     steps.sort(key=lambda x: x.person)
     done = {a.step: a for a in lv.approvals}

@@ -58,28 +58,29 @@ def _works_as(e: Employee) -> str:
     return ", ".join(x for x in (e.designation, e.department.name, e.division) if x and x.strip())
 
 
-def _steps(db: Session, lv: LeaveRequest, asked: str, me: int | None = None) -> list[T.StepLine]:
+def _steps(db: Session, lv: LeaveRequest, asked: str, me: heads.Head | None = None) -> list[T.StepLine]:
     """Every approval this leave needs, in order, as the person asked for `asked` reads it. `me`: the head of
-    department (their employee) who is asked."""
+    department who is asked."""
     waiting = leaves.open_steps(db, lv)
-    given: list[tuple[str, str, LeaveApproval | None, int | None]] = []
+    given: list[tuple[str, str, LeaveApproval | None, heads.Head | None]] = []
     to_come = heads.waiting(db, lv)
     past = [a for a in lv.approvals if a.step == "hod"]
     several = len(past) + len(to_come) > 1
-    people = [(a.head, a) for a in past] + [(h, None) for h in to_come]
+    people: list[tuple[heads.Head | None, LeaveApproval | None]] = [(a.head or a.visit_head, a) for a in past]
+    people += [(h, None) for h in to_come]
     for h, a in sorted(people, key=lambda x: x[0].full_name if x[0] else ""):
         name = f"Head of department, {T.tidy_name(h.full_name)}" if several and h else "Head of department"
-        given.append(("hod", name, a, h.id if h else None))
+        given.append(("hod", name, a, h))
     by_step = {a.step: a for a in lv.approvals}
     given += [(k, label, by_step.get(k), None) for k, label in R.APPROVAL_STEPS if k != "hod"]
     out = []
-    for step, label, a, head_id in given:
+    for step, label, a, head in given:
         if a is not None and a.status == "approved":
             local = a.decided_at.astimezone(ZoneInfo(get_settings().timezone))
             out.append(T.StepLine(label, f"Approved {local.day} {local:%b}", "done"))
         elif a is not None:
             out.append(T.StepLine(label, "On leave, passed over", "later"))
-        elif step == asked and head_id == me:
+        elif step == asked and head is me:
             out.append(T.StepLine(label, "Waiting for you", "you"))
         else:
             out.append(T.StepLine(label, "Waiting" if step in waiting else "After that", "later"))
@@ -94,11 +95,12 @@ def approvers(db: Session, lv: LeaveRequest, step: str) -> list[User]:
     that division has no manager of its own, or theirs is on leave, has no email or is the one asking for leave."""
     stmt = select(User).where(User.is_active.is_(True), User.leave_emails.is_(True))
     if step == "hod":
-        stmt = stmt.where(User.employee_id.in_([h.id for h in heads.waiting(db, lv)]))
+        asked = {heads.key(h) for h in heads.waiting(db, lv)}
+        users = [u for u in heads.head_logins(db) if u.leave_emails and heads.login_key(u) in asked]
     else:
-        stmt = stmt.where(User.leave_approval == step)
+        users = list(db.scalars(stmt.where(User.leave_approval == step).order_by(User.full_name)).unique())
     can: list[User] = []
-    for u in db.scalars(stmt.order_by(User.full_name)).unique():
+    for u in users:
         p = principal_for(u)
         if p.sees_person(lv.employee) and step in leaves.signable_steps(db, p, lv):
             can.append(u)
@@ -133,26 +135,26 @@ def _intro(db: Session, lv: LeaveRequest, step: str) -> str:
     return f"It waits for the approval of {label}."
 
 
-def _ask_head(db: Session, lv: LeaveRequest, h: Employee, users: list[User], changed: bool) -> None:
+def _ask_head(db: Session, lv: LeaveRequest, h: heads.Head, users: list[User], changed: bool) -> None:
     """The email to one head of department, with their own line marked as waiting for them."""
     e = lv.employee
     s = get_settings()
     mail = T.leave_waiting(
-        e.full_name, e.emp_no, _works_as(e), _facts(lv), _steps(db, lv, "hod", h.id), _intro(db, lv, "hod"),
+        e.full_name, e.emp_no, _works_as(e), _facts(lv), _steps(db, lv, "hod", h), _intro(db, lv, "hod"),
         _url("/me/team"), s.app_url, changed, s.email_reply_to,
     )  # fmt: skip
-    to = {address(u).lower() for u in users if u.employee_id == h.id} - {""}
+    to = {address(u).lower() for u in users if heads.login_key(u) == heads.key(h)} - {""}
     for a in sorted(to) or [""]:  # "": kept as a record that this head could not be emailed
         outbox.queue(db, a, mail, "leave_step", leave_id=lv.id, step="hod")
 
 
-def head_added(db: Session, h: Employee, team: Collection[Employee]) -> None:
+def head_added(db: Session, h: heads.Head, team: Collection[Employee]) -> None:
     """New people under a head of department: their leaves that HR, Finance and the Manager have not decided on yet
     now need this head too, so the head is told."""
     ids = [e.id for e in team]
     stmt = select(LeaveRequest).where(LeaveRequest.employee_id.in_(ids), LeaveRequest.status == "pending")
     for lv in db.scalars(stmt.order_by(LeaveRequest.id)).unique():
-        if any(x.id == h.id for x in heads.waiting(db, lv)):
+        if any(x is h for x in heads.waiting(db, lv)):
             _ask_head(db, lv, h, approvers(db, lv, "hod"), False)
 
 
