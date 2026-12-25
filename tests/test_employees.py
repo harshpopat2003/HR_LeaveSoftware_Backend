@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AuditLog, Department
+from app.models import AuditLog, Cancellation, Department, VisitVisa
 from tests.conftest import company_id
 
 
@@ -380,3 +380,69 @@ def test_last_increment_date(client: TestClient, as_hr_manager: dict[str, str], 
     assert client.get(url, headers=as_hr_manager).json()["lastIncrementDate"] == day
     before_joining = client.patch(url, json={"lastIncrementDate": "1990-01-01"}, headers=as_hr_manager)
     assert before_joining.status_code == 422
+
+
+def test_employee_number_is_never_used_twice(client: TestClient, as_hr: dict[str, str], emp, db: Session) -> None:  # type: ignore[no-untyped-def]
+    """S, 2026-12-25: not when adding, not when editing, and cancelled visas count too."""
+    e = emp("SPW013")
+    url = f"/api/v1/employees/{e.id}"
+
+    def check(no: str, **q: object) -> dict:
+        q = {"emp_no": no, "category": "B", "employee_id": e.id} | q
+        r = client.get("/api/v1/employees/number-check", params=q, headers=as_hr)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    db.add(Cancellation(source="employee", emp_code="SPW450", full_name="Old Worker", category="B"))
+    db.add(VisitVisa(code="SPV300", full_name="Given Before", stage="cancelled", emp_no="SPW451"))
+    db.flush()
+    # an employee, a cancelled visa (typed in small letters too), a number given at E-Visa before, a visit visa code
+    for no, who in (
+        ("SPW010", "Employee number SPW010 is already used by"),
+        ("spw450", "Employee number spw450 is already used by Old Worker (cancelled visa)."),
+        ("SPW451", "Employee number SPW451 is already used by Given Before (cancelled visa)."),
+        ("SPV300", "already used by Given Before"),
+    ):
+        assert who in check(no)["taken"]
+        r = client.patch(url, json={"empNo": no}, headers=as_hr)
+        assert r.status_code == 409 and who in r.json()["error"]["message"]
+        r = client.post("/api/v1/employees", json=new_employee(db, empNo=no), headers=as_hr)
+        assert r.status_code == 409 and who in r.json()["error"]["message"]
+    # their own number is fine, and the next free one counts the cancelled ones
+    assert check("SPW013") == {"taken": "", "next": "SPW452"}
+    assert client.patch(url, json={"empNo": "SPW013", "mobile": "+971500000001"}, headers=as_hr).status_code == 200
+    assert check("SPWC001", country="KSA") == {"taken": "", "next": "SPWC001"}
+    assert client.patch(url, json={"empNo": "SPW452"}, headers=as_hr).json()["empNo"] == "SPW452"
+    assert check("SPW013")["taken"] == ""  # nobody has it now
+    # a cancelled record cannot take someone's number either
+    c = db.scalar(select(Cancellation).where(Cancellation.emp_code == "SPW450"))
+    assert c is not None
+    body = {"fullName": "Old Worker", "empCode": "SPW010"}
+    r = client.put(f"/api/v1/cancellations/{c.id}", json=body, headers=as_hr)
+    assert r.status_code == 409 and "SPW010 is already used" in r.json()["error"]["message"]
+
+
+def test_a_visit_visa_code_is_not_an_employee_number(client: TestClient, as_hr: dict[str, str], db: Session) -> None:
+    """S, 2026-12-25: the same check where a visit visa code is typed; a code that is not changed is left alone."""
+    db.add(Cancellation(source="employee", emp_code="SPW450", full_name="Old Worker", category="B"))
+    v = VisitVisa(code="SPV300", full_name="New Person", division="TRADING")
+    db.add(v)
+    db.flush()
+    for no in ("SPW010", "spw450"):
+        body = {"code": no, "fullName": "New Person", "division": "TRADING"}
+        r = client.post("/api/v1/visit-visas", json=body, headers=as_hr)
+        assert r.status_code == 409 and f"Code {no.upper()} is already used by" in r.json()["error"]["message"], r.text
+        r = client.put(f"/api/v1/visit-visas/{v.id}", json=body, headers=as_hr)
+        assert r.status_code == 409 and f"Code {no.upper()} is already used by" in r.json()["error"]["message"], r.text
+    body = {"code": "SPV300", "fullName": "New Person", "division": "TRADING", "mobile": "+971500000001"}
+    assert client.put(f"/api/v1/visit-visas/{v.id}", json=body, headers=as_hr).status_code == 200
+
+
+def test_a_former_employee_keeps_the_number(client: TestClient, as_hr: dict[str, str], emp, db: Session) -> None:  # type: ignore[no-untyped-def]
+    e = emp("SPW013")
+    r = client.post(f"/api/v1/employees/{e.id}/cancel", json={"lastWorkingDay": "2026-11-20"}, headers=as_hr)
+    assert r.status_code == 201, r.text
+    r = client.post("/api/v1/employees", json=new_employee(db, empNo="SPW013"), headers=as_hr)
+    assert r.status_code == 409 and "(left the company)" in r.json()["error"]["message"]
+    # editing the former employee's own record is not stopped by their own cancelled visa
+    assert client.patch(f"/api/v1/employees/{e.id}", json={"empNo": "spw013"}, headers=as_hr).status_code == 200

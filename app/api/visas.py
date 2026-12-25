@@ -160,6 +160,19 @@ def next_employee_number(
     return S.NextCode(code=svc.next_employee_no(db, category))
 
 
+@router.get("/employees/number-check", response_model=S.NumberCheck)
+def check_employee_number(
+    emp_no: str = Query("", max_length=20),
+    category: str = Query(pattern="^[ABC]$"),
+    country: S.Country = "UAE",
+    employee_id: int | None = None,
+    visit_id: int | None = None,
+    p: Principal = Depends(require("employees.edit")),
+    db: Session = Depends(get_db),
+) -> S.NumberCheck:
+    return svc.number_check(db, p, emp_no.strip(), category, country, employee_id, visit_id)
+
+
 @router.post("/employees/{employee_id}/cancel", response_model=S.CancellationOut, status_code=201)
 def cancel_employee(
     employee_id: int,

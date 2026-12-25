@@ -64,7 +64,7 @@ class Principal:
 
     @property
     def approves_leave(self) -> bool:
-        return self.is_admin or self.user.leave_approval is not None
+        return self.is_admin or self.user.leave_approval is not None or self.can("leaves.stand_in")
 
     def sees(self, company_id: int | None) -> bool:
         return self.company_ids is None or company_id in self.company_ids
@@ -124,7 +124,8 @@ def require(permission: str) -> Callable[..., Principal]:
 
 
 def require_leave_approver(p: Principal = Depends(current_principal)) -> Principal:
-    """Dependency: a person who gives a leave approval (Manager, HR or Finance), or the System Administrator."""
+    """Dependency: a person who gives a leave approval (Manager, HR or Finance), who may approve in someone's place,
+    or the System Administrator."""
     if not p.approves_leave:
         raise forbidden("Only the people who approve leave can do this.")
     return p

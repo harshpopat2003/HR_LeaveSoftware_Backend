@@ -699,12 +699,34 @@ class TeamPerson(Camel):
     department: str
     branch: str
     company: str
+    division: str
 
 
 class HeadOut(Camel):
     head: TeamPerson
     username: str
     team: list[TeamPerson]
+
+
+class NoHeadPerson(TeamPerson):
+    """An SPE or SPW without a head of department who can approve their leave (S, 2026-12-25)."""
+
+    category: str  # A = SPE, B = SPW
+    country: str
+    note: str = ""
+
+
+class NoHeadDivision(Camel):
+    division: str  # "" = no division on the employee
+    executives: int  # SPE
+    workers: int  # SPW
+    people: list[NoHeadPerson]
+
+
+class NoHeadOut(Camel):
+    executives: int
+    workers: int
+    divisions: list[NoHeadDivision]
 
 
 class HeadTeamIn(CamelIn):
@@ -779,6 +801,7 @@ class StepPartIn(CamelIn):
 class DecisionIn(StepPartIn):
     note: str = Field("", max_length=2000)
     step: str | None = None  # manager | hr | finance; empty = every open step this login can sign
+    head_id: int | None = None  # step hod, approving in someone's place: which head of department
 
 
 class RejectIn(CamelIn):
@@ -792,6 +815,8 @@ class LeaveStepOut(Camel):
     step: str
     label: str
     person: str = ""  # step hod: which head of department (an employee can have several, S, 2026-12-24)
+    head_id: int | None = None
+    in_place: bool = False  # waits for someone else, and the signed-in login may approve it in their place
     status: str  # waiting | approved | rejected | skipped
     decided_by: str | None = None
     decided_at: datetime | None = None
@@ -1495,6 +1520,13 @@ class CancellationOut(CancellationBase):
 
 class NextCode(Camel):
     code: str
+
+
+class NumberCheck(Camel):
+    """An employee number while it is typed."""
+
+    taken: str  # who has it already, or "" when it is free
+    next: str  # the next free number, or "" when there is no rule for it
 
 
 class LeaverRow(Camel):

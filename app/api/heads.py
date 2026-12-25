@@ -6,18 +6,19 @@ leave for a team member, which is approved by them at once and goes on to HR and
 
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import clock
 from app import schemas as S
 from app.api.leaves import list_leave_types
 from app.db import get_db
-from app.deps import Principal, ensure_person, require
+from app.deps import Principal, ensure_person, require, scope
 from app.errors import conflict, invalid, not_found
-from app.models import Employee, LeaveApproval, LeaveRequest
+from app.models import Company, Employee, LeaveApproval, LeaveRequest
 from app.services import audit, facts, heads, notify, present
+from app.services import employees as emp_svc
 from app.services import leaves as leave_svc
 from app.services.rules import RulesCache
 
@@ -34,6 +35,7 @@ def _person(e: Employee) -> S.TeamPerson:
         department=e.department.name if e.department else "",
         branch=(e.branch or "").strip(),
         company=e.company.name if e.company else "",
+        division=(e.division or "").strip(),
     )
 
 
@@ -49,6 +51,39 @@ def list_heads(p: Principal = Depends(require("team.assign")), db: Session = Dep
         team = [e for e in heads.team_of(db, h.id) if p.sees_person(e)]
         out.append(S.HeadOut(head=_person(h), username=u.username, team=[_person(e) for e in team]))
     return out
+
+
+@router.get("/heads/missing", response_model=S.NoHeadOut)
+def without_head(
+    country: S.Country | None = None,
+    division: str | None = Query(None, max_length=60),
+    company: str | None = Query(None, max_length=120),
+    p: Principal = Depends(require("team.assign")),
+    db: Session = Depends(get_db),
+) -> S.NoHeadOut:
+    """The SPE and SPW who are not under any head of department, division by division (S, 2026-12-25)."""
+    stmt = emp_svc.filtered(scope(p, None))
+    if country:
+        stmt = stmt.where(Employee.country == country)
+    if division:
+        stmt = stmt.where(func.upper(func.btrim(Employee.division)) == division.strip().upper())
+    if company:
+        stmt = stmt.where(Employee.company.has(func.lower(Company.name) == company.strip().lower()))
+    groups: dict[str, list[S.NoHeadPerson]] = {}
+    for e, note in heads.without_head(db, stmt):
+        person = S.NoHeadPerson(**_person(e).model_dump(), category=e.category, country=e.country, note=note)
+        groups.setdefault(person.division.upper(), []).append(person)
+
+    def count(people: list[S.NoHeadPerson], category: str) -> int:
+        return sum(x.category == category for x in people)
+
+    divisions = [
+        S.NoHeadDivision(division=k, executives=count(v, "A"), workers=count(v, "B"), people=v)
+        for k, v in sorted(groups.items(), key=lambda x: (not x[0], x[0]))  # without a division: last
+    ]
+    return S.NoHeadOut(
+        executives=sum(d.executives for d in divisions), workers=sum(d.workers for d in divisions), divisions=divisions
+    )
 
 
 @router.put("/heads/{employee_id}/team", response_model=S.HeadOut)

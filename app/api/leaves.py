@@ -25,7 +25,12 @@ def _out(p: Principal, lv: LeaveRequest) -> S.LeaveOut:
     """The leave with the approval steps and the HR / Finance parts this login can act on."""
     db = object_session(lv)
     assert db is not None
-    return present.leave_out(lv, svc.signable_steps(db, p, lv), svc.updatable_parts(p, lv))
+    out = present.leave_out(lv, svc.signable_steps(db, p, lv), svc.updatable_parts(p, lv))
+    if lv.status == "pending" and p.can(svc.STAND_IN):
+        now = svc.open_steps(db, lv)
+        for s in out.approvals:
+            s.in_place = s.status == "waiting" and s.step in now and svc.in_place(db, p, lv, s.step, s.head_id)
+    return out
 
 
 @router.get("/leave-types", response_model=list[S.LeaveTypeOut])
@@ -189,7 +194,9 @@ def approve_leave(
     """Signs the Manager, HR or Finance approval (body.step), or every open step this login can sign."""
     lv = svc.get(db, p, leave_id)
     before = svc.open_steps(db, lv)
-    lv = svc.approve(db, p, lv, body.note if body else "", body.step if body else None, body)
+    lv = svc.approve(
+        db, p, lv, body.note if body else "", body.step if body else None, body, body.head_id if body else None
+    )
     notify.leave_moved(db, lv, before)
     db.commit()
     return _out(p, lv)

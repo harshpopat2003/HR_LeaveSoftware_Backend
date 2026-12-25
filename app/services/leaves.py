@@ -134,6 +134,7 @@ def create(db: Session, p: Principal, e: Employee, body: S.LeaveIn) -> tuple[Lea
     return lv, v.warnings
 
 
+STAND_IN = "leaves.stand_in"  # approve in the place of someone else (S, 2026-12-25)
 TICKET_FIELDS = {"ticket_provided", "ticket_note"}
 # Parts of the form filled while the leave runs or after it (contacts, finance, travel, passport): HR can
 # change these and the ticket at any time, also on an approved leave. Dates and type stay locked.
@@ -300,8 +301,8 @@ def signable_steps(db: Session, p: Principal, lv: LeaveRequest) -> list[str]:
         return []
     if p.is_admin:
         return can_open
-    if any(a.decided_by == p.id for a in lv.approvals):
-        return []  # the same person cannot approve for two departments
+    if any(a.decided_by == p.id for a in lv.approvals) and not p.can(STAND_IN):
+        return []  # the same person cannot approve for two departments, unless they may do it in someone's place
     if p.user.employee_id is not None and p.user.employee_id == lv.employee_id:
         return []  # S, 2026-12-22: approvers sign in with their own employee code; nobody approves their own leave
     if "hod" in can_open:
@@ -309,6 +310,18 @@ def signable_steps(db: Session, p: Principal, lv: LeaveRequest) -> list[str]:
         return ["hod"] if mine else []
     st = p.leave_step
     return [st] if st and st in can_open else []
+
+
+def in_place(db: Session, p: Principal, lv: LeaveRequest, step: str | None, head_id: int | None = None) -> bool:
+    """S, 2026-12-25: the HR manager may give an approval that waits for someone else, for example a head of department
+    who went on leave after the request was made. In the usual order, one at a time, and never on their own leave."""
+    if p.is_admin or not p.can(STAND_IN) or step not in open_steps(db, lv):
+        return False
+    me = p.user.employee_id
+    if me is not None and me == lv.employee_id:
+        return False
+    own = step in signable_steps(db, p, lv)
+    return not own or (step == "hod" and head_id is not None and head_id != me)
 
 
 def updatable_parts(p: Principal, lv: LeaveRequest) -> list[str]:
@@ -321,14 +334,17 @@ def updatable_parts(p: Principal, lv: LeaveRequest) -> list[str]:
     return [p.leave_step] if p.leave_step in ("hr", "finance") else []
 
 
-def _steps(db: Session, p: Principal, lv: LeaveRequest, step: str | None) -> list[str]:
-    """The approval steps this login signs now: the one asked for, or every step it can sign."""
+def _lock_pending(db: Session, lv: LeaveRequest) -> None:
     # one approval at a time: HR and Finance signing in the same second must each see the other's, so that the
     # leave moves on to the Manager
     db.execute(select(LeaveRequest.id).where(LeaveRequest.id == lv.id).with_for_update())
     db.refresh(lv, ["status", "approvals"])
     if lv.status != "pending":
         raise conflict(f"This leave is already {lv.status}.")
+
+
+def _steps(db: Session, p: Principal, lv: LeaveRequest, step: str | None) -> list[str]:
+    """The approval steps this login signs now: the one asked for, or every step it can sign."""
     labels = dict(R.APPROVAL_STEPS)
     if step is not None and step not in labels:
         raise invalid(f"Unknown approval step '{step}'.", {"field": "step"})
@@ -388,13 +404,33 @@ def _waiting_for(db: Session, lv: LeaveRequest) -> str:
     return "waiting for " + " and ".join(labels[k] for k in open_steps(db, lv))
 
 
-def _sign(db: Session, p: Principal, lv: LeaveRequest, steps: list[str], status: str, note: str) -> LeaveRequest:
+def _absent_head(db: Session, lv: LeaveRequest, head_id: int | None) -> Employee:
+    """The head of department someone approves for. With several still waiting, it must be said which one."""
+    waiting = heads.waiting(db, lv)
+    if head_id is None and len(waiting) == 1:
+        return waiting[0]
+    head = next((h for h in waiting if h.id == head_id), None)
+    if head is None:
+        raise invalid("Choose the head of department you approve for.", {"field": "headId"})
+    return head
+
+
+def _sign(
+    db: Session,
+    p: Principal,
+    lv: LeaveRequest,
+    steps: list[str],
+    status: str,
+    note: str,
+    absent: Employee | None = None,
+) -> LeaveRequest:
     at = now_utc()
     for st in steps:
         # a head of department gives their own approval; the System Administrator gives it for every head still waiting
         whose: list[int | None] = [None]
         if st == "hod":
-            whose = [h.id for h in heads.waiting(db, lv) if p.is_admin or h.id == p.user.employee_id]
+            me = absent.id if absent else p.user.employee_id
+            whose = [h.id for h in heads.waiting(db, lv) if p.is_admin or h.id == me]
         for h in whose:
             lv.approvals.append(
                 LeaveApproval(step=st, head_id=h, status=status, note=note, decided_by=p.id, decided_at=at)
@@ -418,13 +454,26 @@ def _sign(db: Session, p: Principal, lv: LeaveRequest, steps: list[str], status:
 
 
 def approve(
-    db: Session, p: Principal, lv: LeaveRequest, note: str, step: str | None = None, body: S.StepPartIn | None = None
+    db: Session,
+    p: Principal,
+    lv: LeaveRequest,
+    note: str,
+    step: str | None = None,
+    body: S.StepPartIn | None = None,
+    head_id: int | None = None,
 ) -> LeaveRequest:
     """Signs this login's approval step(s) with what HR / Finance fill in. The leave turns approved once every
     step approved: every head of department (if any), HR, Finance and Manager."""
-    steps = _steps(db, p, lv, step)
+    _lock_pending(db, lv)
+    absent = None
+    if step is not None and in_place(db, p, lv, step, head_id):
+        steps = [step]
+        absent = _absent_head(db, lv, head_id) if step == "hod" else None
+        note = f"In place of {absent.full_name if absent else dict(R.APPROVAL_STEPS)[step]}. {note}".strip()
+    else:
+        steps = _steps(db, p, lv, step)
     _fill_parts(db, p, lv, steps, body or S.StepPartIn(), require=True)
-    lv = _sign(db, p, lv, steps, "approved", note)
+    lv = _sign(db, p, lv, steps, "approved", note, absent)
     while step is None and p.is_admin and lv.status == "pending" and (more := open_steps(db, lv)):
         lv = _sign(db, p, lv, more, "approved", note)  # the administrator's one click signs every step in order
     return lv
@@ -433,6 +482,7 @@ def approve(
 def reject(db: Session, p: Principal, lv: LeaveRequest, note: str, step: str | None = None) -> LeaveRequest:
     if not note.strip():
         raise invalid("Give a reason for rejecting.", {"field": "note"})
+    _lock_pending(db, lv)
     return _sign(db, p, lv, _steps(db, p, lv, step), "rejected", note)
 
 

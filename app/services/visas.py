@@ -46,11 +46,30 @@ def _next(codes: list[str], prefix: str) -> str:
 
 def next_employee_no(db: Session, category: str) -> str:
     """Next number for the category's prefix (SPE / SPW / SPP), counting current, former and cancelled people."""
-    prefix = PREFIX[category]
+    return next_with_prefix(db, PREFIX[category])
+
+
+def next_with_prefix(db: Session, prefix: str) -> str:
     codes = list(db.scalars(select(Employee.emp_no).where(Employee.emp_no.ilike(f"{prefix}%"))))
     codes += list(db.scalars(select(Cancellation.emp_code).where(Cancellation.emp_code.ilike(f"{prefix}%"))))
     codes += list(db.scalars(select(VisitVisa.emp_no).where(VisitVisa.emp_no.ilike(f"{prefix}%"))))  # E-Visa
     return _next(codes, prefix)
+
+
+def number_check(
+    db: Session, p: Principal, emp_no: str, category: str, country: str, employee_id: int | None, visit_id: int | None
+) -> S.NumberCheck:
+    """While an employee number is typed: whether someone has it, and the next free one (S, 2026-12-25). In the UAE
+    that is the category's next number; elsewhere the next one that begins like the number typed (SPWC, SPEQ ...)."""
+    e = db.get(Employee, employee_id) if employee_id else None
+    same = e is not None and e.emp_no.lower() == emp_no.lower()
+    taken = "" if same or not emp_no else emp_svc.emp_no_taken(db, p, emp_no, employee_id, visit_id)
+    if country == R.HOME_COUNTRY:
+        free = next_employee_no(db, category)
+    else:
+        m = re.fullmatch(r"([A-Z]+)\d*", emp_no.upper())
+        free = next_with_prefix(db, m.group(1)) if m else ""
+    return S.NumberCheck(taken=taken, next=free)
 
 
 def next_visit_code(db: Session) -> str:
@@ -158,12 +177,12 @@ def get_visit(db: Session, p: Principal, visit_id: int) -> VisitVisa:
     return v
 
 
-def _check_code(db: Session, code: str, exclude: int | None = None) -> None:
-    stmt = select(VisitVisa.id).where(func.lower(VisitVisa.code) == code.lower())
-    if exclude:
-        stmt = stmt.where(VisitVisa.id != exclude)
-    if db.scalar(stmt):
-        raise conflict(f"Code {code} is already used.", {"field": "code"})
+def _check_code(db: Session, p: Principal, code: str, v: VisitVisa | None = None) -> None:
+    """A visit visa code is never used twice either, nor the same as an employee number (S, 2026-12-25)."""
+    if v is not None and v.code.lower() == code.lower():
+        return
+    if taken := emp_svc.emp_no_taken(db, p, code, visit_id=v.id if v else None, what="Code"):
+        raise conflict(taken, {"field": "code"})
 
 
 def _check_division(db: Session, p: Principal, body: S.VisitVisaIn, v: VisitVisa | None = None) -> None:
@@ -203,7 +222,7 @@ def _check_not_leaving(v: VisitVisa) -> None:
 
 def create_visit(db: Session, p: Principal, body: S.VisitVisaIn) -> VisitVisa:
     code = body.code.upper() or next_visit_code(db)
-    _check_code(db, code)
+    _check_code(db, p, code)
     _check_division(db, p, body)
     data = body.model_dump(exclude={"code"})
     data["accommodation_id"] = emp_svc.check_accommodation(db, body.accommodation_id, body.accommodation_room_id)
@@ -217,7 +236,7 @@ def create_visit(db: Session, p: Principal, body: S.VisitVisaIn) -> VisitVisa:
 def update_visit(db: Session, p: Principal, v: VisitVisa, body: S.VisitVisaIn) -> VisitVisa:
     before = audit.snap(v)
     code = body.code.upper() or v.code
-    _check_code(db, code, exclude=v.id)
+    _check_code(db, p, code, v)
     _check_division(db, p, body, v)
     data = body.model_dump(exclude={"code"})
     data["accommodation_id"] = emp_svc.check_accommodation(db, body.accommodation_id, body.accommodation_room_id)
@@ -307,7 +326,7 @@ def move_to_evisa(db: Session, p: Principal, v: VisitVisa, body: S.EVisaIn) -> V
         if body.country != R.HOME_COUNTRY:
             raise invalid("Type the employee ID.", {"field": "empNo"})
         emp_no = v.emp_no if v.emp_no and v.category == body.category else next_employee_no(db, body.category)
-    emp_svc.check_emp_no(db, emp_no, visit_id=v.id)
+    emp_svc.check_emp_no(db, p, emp_no, visit_id=v.id)
     before = audit.snap(v)
     was_open = v.stage == "open"
     v.stage, v.emp_no, v.category, v.country, v.updated_by = "e_visa", emp_no, body.category, body.country, p.id
@@ -591,6 +610,10 @@ def get_cancellation(db: Session, p: Principal, cancel_id: int) -> Cancellation:
 
 def update_cancellation(db: Session, p: Principal, c: Cancellation, body: S.CancellationPatch) -> Cancellation:
     before = audit.snap(c)
+    changed = bool(body.emp_code) and body.emp_code.lower() != c.emp_code.strip().lower()
+    # S, 2026-12-25: never one ID twice
+    if changed and (taken := emp_svc.emp_no_taken(db, p, body.emp_code, c.employee_id, c.visit_visa_id, c.id)):
+        raise conflict(taken, {"field": "empCode"})
     for k, val in body.model_dump().items():
         setattr(c, k, val)
     c.updated_by = p.id
@@ -610,7 +633,7 @@ def undo_cancellation(db: Session, p: Principal, c: Cancellation) -> None:
         v = db.get(VisitVisa, c.visit_visa_id)
         if v is not None:
             if v.emp_no:  # it was at the E-Visa stage: back there, with the same employee ID
-                emp_svc.check_emp_no(db, v.emp_no, visit_id=v.id)
+                emp_svc.check_emp_no(db, p, v.emp_no, visit_id=v.id)
             v.stage, v.updated_by = "e_visa" if v.emp_no else "open", p.id
     audit.record(db, p.id, "delete", "cancellation", c.id, before=audit.snap(c))
     db.delete(c)

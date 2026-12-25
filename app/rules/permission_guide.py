@@ -56,6 +56,12 @@ SECTIONS: tuple[Section, ...] = (
                 ("leaves.view", "employees.view"),
             ),
             Item(
+                "leaves.stand_in",
+                "Approve in someone's place",
+                "Give the approval of a head of department, HR, Finance or the Manager, when they are away.",
+                ("leaves.view", "employees.view"),
+            ),
+            Item(
                 "team.assign",
                 "Choose heads of department",
                 "Pick which employees each head looks after.",

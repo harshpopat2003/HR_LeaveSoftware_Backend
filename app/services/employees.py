@@ -13,6 +13,7 @@ from app.errors import conflict, invalid, not_found
 from app.models import (
     Accommodation,
     AccommodationRoom,
+    Cancellation,
     Company,
     Department,
     Employee,
@@ -88,22 +89,51 @@ def _check_department(db: Session, company_id: int, department_id: int) -> None:
         raise invalid("The department does not belong to this company.", {"field": "departmentId"})
 
 
-def check_emp_no(db: Session, emp_no: str, exclude: int | None = None, visit_id: int | None = None) -> None:
-    """Free for this person: no employee has it, and no one at the E-Visa stage was given it (visit_id: the person
-    it was given to)."""
-    stmt = select(Employee.id).where(func.lower(Employee.emp_no) == emp_no.lower())
-    if exclude:
-        stmt = stmt.where(Employee.id != exclude)
-    if db.scalar(stmt):
-        raise conflict(f"Employee number {emp_no} is already used.", {"field": "empNo"})
-    given = select(VisitVisa.full_name).where(
-        func.lower(VisitVisa.emp_no) == emp_no.lower(), VisitVisa.stage == "e_visa"
+def emp_no_taken(
+    db: Session,
+    p: Principal,
+    emp_no: str,
+    employee_id: int | None = None,
+    visit_id: int | None = None,
+    cancellation_id: int | None = None,
+    what: str = "Employee number",
+) -> str:
+    """Why this employee number cannot be given, or "" when it is free. S, 2026-12-25: a number is never used twice,
+    so it also counts employees who left, people at the E-Visa stage and cancelled visas. The ids are the person it is
+    for: their own records do not count."""
+    no = emp_no.strip().lower()
+
+    def used(by: str, note: str = "") -> str:
+        # a login limited to some companies or divisions is not told the name
+        who = by.strip() if p.company_ids is None and p.divisions is None and by.strip() else "another person"
+        return f"{what} {emp_no.strip()} is already used by {who}{f' ({note})' if note else ''}."
+
+    e = db.scalar(select(Employee).where(func.lower(Employee.emp_no) == no, Employee.id != (employee_id or 0)))
+    if e is not None:
+        return used(e.full_name or f"{e.first_name} {e.last_name}", "left the company" if e.status == "left" else "")
+    visits = select(VisitVisa).where(
+        # the number given at E-Visa, also when that visa was cancelled later; and the visit visa codes
+        (func.lower(VisitVisa.emp_no) == no) & VisitVisa.stage.in_(("e_visa", "cancelled"))
+        | (func.lower(VisitVisa.code) == no)
     )
-    if visit_id:
-        given = given.where(VisitVisa.id != visit_id)
-    name = db.scalar(given)
-    if name:
-        raise conflict(f"Employee number {emp_no} is given to {name} (E-Visa).", {"field": "empNo"})
+    for v in db.scalars(visits):
+        if v.id == visit_id or (employee_id and v.employee_id == employee_id):
+            continue
+        return used(v.full_name, {"e_visa": "E-Visa", "cancelled": "cancelled visa"}.get(v.stage, "visit visa"))
+    for c in db.scalars(select(Cancellation).where(func.lower(func.btrim(Cancellation.emp_code)) == no)):
+        own = (employee_id and c.employee_id == employee_id) or (visit_id and c.visit_visa_id == visit_id)
+        if own or c.id == cancellation_id:
+            continue
+        return used(c.full_name, "cancelled visa")
+    return ""
+
+
+def check_emp_no(
+    db: Session, p: Principal, emp_no: str, employee_id: int | None = None, visit_id: int | None = None
+) -> None:
+    """Refuses a number someone else has or had (the ids are the person it is for)."""
+    if taken := emp_no_taken(db, p, emp_no, employee_id, visit_id):
+        raise conflict(taken, {"field": "empNo"})
 
 
 def _check_dates(joining: date, leaving: date | None, status: str) -> None:
@@ -156,7 +186,7 @@ def create(db: Session, p: Principal, body: S.EmployeeCreate, visit_id: int | No
     ensure_company(p, body.company_id, "Company")
     check_division(p, body.division)
     _check_department(db, body.company_id, body.department_id)
-    check_emp_no(db, body.emp_no, visit_id=visit_id)
+    check_emp_no(db, p, body.emp_no, visit_id=visit_id)
     _check_dates(body.joining_date, body.leaving_date, body.status)
     _check_increment(body.joining_date, body.last_increment_date)
     types = [d.doc_type for d in body.documents]
@@ -205,8 +235,8 @@ def update(db: Session, p: Principal, e: Employee, body: S.EmployeePatch) -> Emp
         ensure_company(p, company_id, "Company")
     if "company_id" in changes or "department_id" in changes:
         _check_department(db, company_id, department_id)
-    if "emp_no" in changes:
-        check_emp_no(db, changes["emp_no"], e.id)
+    if "emp_no" in changes and changes["emp_no"].lower() != e.emp_no.lower():
+        check_emp_no(db, p, changes["emp_no"], employee_id=e.id)
     _check_dates(
         changes.get("joining_date", e.joining_date),
         changes.get("leaving_date", e.leaving_date),

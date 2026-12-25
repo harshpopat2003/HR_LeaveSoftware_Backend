@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app import clock
@@ -325,3 +325,41 @@ def test_administrator_and_a_switched_off_login(client: TestClient, db: Session,
     db.flush()
     lv = _leave(client, as_hr, member, _in(40), _in(41))
     assert _hods(lv) == {b.full_name: "waiting"}  # a head who cannot sign in is not waited for
+
+
+def test_who_has_no_head_of_department(client: TestClient, db: Session, as_hr, as_manager, headers_for) -> None:  # type: ignore[no-untyped-def]
+    """S, 2026-12-25: the SPE and SPW under no head, by division; SPP and people who left are not on it."""
+    head, a, b, c, spp, left = _free_employees(db, 6)
+    db.execute(update(Employee).values(status="inactive"))
+    for e, cat, div in ((head, "A", "TRADING"), (a, "A", "PLASTIC"), (b, "B", "PLASTIC"), (c, "B", ""), (spp, "C", "")):
+        e.category, e.division, e.status = cat, div, "active"
+    left.category, left.status, left.leaving_date = "B", "left", clock.today()
+    db.flush()
+    username = _make_head(db, head)
+    b.heads = [head]
+    db.flush()
+
+    def get(h: dict[str, str], **q: str) -> dict:
+        r = client.get(f"{API}/heads/missing", params=q, headers=h)
+        assert r.status_code == 200, r.text
+        return {d["division"]: [(x["empNo"], x["note"]) for x in d["people"]] for d in r.json()["divisions"]}
+
+    is_head = "Is a head of department"
+    assert get(as_hr) == {"PLASTIC": [(a.emp_no, "")], "TRADING": [(head.emp_no, is_head)], "": [(c.emp_no, "")]}
+    assert list(get(as_hr))[-1] == ""  # no division: at the end
+    assert get(as_hr, division="plastic") == {"PLASTIC": [(a.emp_no, "")]}
+    assert get(as_hr, country="QATAR") == {}
+    r = client.get(f"{API}/heads/missing", headers=as_hr).json()
+    assert (r["executives"], r["workers"]) == (2, 1)
+    # a head whose login is switched off cannot approve: their people are on the list, and it says why
+    u = db.scalars(select(User).where(User.username == username)).one()
+    u.is_active = False
+    db.flush()
+    note = f"Under {head.full_name}, who cannot approve: no active Head of department login"
+    assert (b.emp_no, note) in get(as_hr)["PLASTIC"]
+    # a manager limited to a division sees that division only
+    db.execute(update(User).where(User.username == "manager").values(divisions=["TRADING"]))
+    db.expire_all()
+    assert list(get(as_manager)) == ["TRADING"]
+    own, _ = seed_employee_login(db, a.emp_no, "Secret-123")
+    assert client.get(f"{API}/heads/missing", headers=headers_for(own)).status_code == 403

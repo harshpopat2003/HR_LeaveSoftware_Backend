@@ -27,6 +27,7 @@ WHO = {
     "assets.people": {ADMIN, IT},
     "employees.edit": {ADMIN, HR_MANAGER, HR},
     "leaves.edit": {ADMIN, HR_MANAGER, HR},
+    "leaves.stand_in": {ADMIN, HR_MANAGER},
     "licenses.view": {ADMIN, MANAGER, FINANCE},
     "self.view": {MANAGER, HR_MANAGER, HR, FINANCE, IT, EMPLOYEE, HEAD},
 }

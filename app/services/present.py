@@ -207,6 +207,7 @@ def approval_steps(lv: LeaveRequest) -> list[S.LeaveStepOut]:
             step=key,
             label=dict(R.APPROVAL_STEPS)[key],
             person=person.full_name if person else "",
+            head_id=person.id if person else None,
             status=a.status if a else "waiting",
             decided_by=a.decider.full_name if a and a.decider else None,
             decided_at=a.decided_at if a else None,

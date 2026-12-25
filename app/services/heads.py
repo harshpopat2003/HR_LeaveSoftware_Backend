@@ -7,8 +7,8 @@ leave on the day the leave is requested is passed over; a head who goes on leave
 
 from datetime import date
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import Select, select
+from sqlalchemy.orm import Session, selectinload
 
 from app.clock import now_utc, today
 from app.models import Employee, LeaveApproval, LeaveRequest, Permission, Role, User, employee_heads
@@ -77,6 +77,28 @@ def pass_over_away(db: Session, lv: LeaveRequest) -> None:
                 LeaveApproval(step="hod", head_id=h.id, status="skipped", note=R.HOD_AWAY_NOTE, decided_at=now_utc())
             )
     db.flush()
+
+
+def without_head(db: Session, stmt: Select[Employee]) -> list[tuple[Employee, str]]:
+    """The active SPE and SPW whose leave no head of department approves, with a note where it needs one (S,
+    2026-12-25). SPP (home staff) are left out: S asked for SPE and SPW."""
+    active = {u.employee_id for u in head_logins(db)}
+    rows = db.scalars(
+        stmt.where(Employee.status == "active", Employee.category.in_(("A", "B")))
+        .options(selectinload(Employee.heads))
+        .order_by(Employee.category, Employee.emp_no)
+    ).unique()
+    out = []
+    for e in rows:
+        if any(h.id in active and h.id != e.id for h in e.heads):
+            continue
+        names = " and ".join(h.full_name for h in e.heads)
+        if names:
+            note = f"Under {names}, who cannot approve: no active Head of department login"
+        else:
+            note = "Is a head of department" if e.id in active else ""
+        out.append((e, note))
+    return out
 
 
 def heads_of(p_employee_id: int | None, e: Employee) -> bool:
