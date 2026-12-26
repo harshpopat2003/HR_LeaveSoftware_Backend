@@ -48,6 +48,10 @@ def follow_leave(db: Session, p: Principal, lv: LeaveRequest, before: tuple[date
     )
     if db.scalar(later.limit(1)) is not None:
         return
+    if released is None and collected is None and before[0] is None and lv.start_date <= today():
+        # HR takes back "collected" (S, 2026-12-26: Yes / No): the employee has it again, also without a release date
+        _save(db, p, lv.employee, False, None)
+        return
     out = released if released is not None and collected is None else None
     planned = out is not None and out > today()
     _save(db, p, lv.employee, out is None or planned, out if planned else None)

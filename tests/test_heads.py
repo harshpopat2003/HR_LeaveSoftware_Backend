@@ -71,6 +71,12 @@ def test_head_of_department_approves_first(client: TestClient, db: Session, as_h
     assert "iban" not in str(team).lower()
     ok = client.post(f"{API}/self/team/leaves/{lv['id']}/approve", json={"note": "Fine"}, headers=hh)
     assert ok.status_code == 200 and ok.json()["approvals"][0]["status"] == "approved"
+    # the head's note is there for HR, Finance and the Manager, not for the employee (S, 2026-12-26)
+    mine = headers_for(seed_employee_login(db, member.emp_no, "Secret-123")[0])
+    for who in (as_hr, headers_for("finance1"), headers_for("manager")):
+        assert client.get(url, headers=who).json()["approvals"][0]["note"] == "Fine"
+    own = next(x for x in client.get(f"{API}/self/overview", headers=mine).json()["leaves"] if x["id"] == lv["id"])
+    assert own["approvals"][0]["status"] == "approved" and own["approvals"][0]["note"] == ""
     assert client.post(f"{url}/approve", json={"step": "manager"}, headers=headers_for("manager")).status_code == 409
     assert client.post(f"{url}/approve", json={"step": "hr", **HR_OK}, headers=as_hr).status_code == 200
     assert (

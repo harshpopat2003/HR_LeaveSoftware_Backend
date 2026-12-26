@@ -193,6 +193,17 @@ def leave_out(lv: LeaveRequest, my_steps: list[str] | None = None, my_parts: lis
     )
 
 
+def own_leave_out(lv: LeaveRequest) -> S.LeaveOut:
+    """An employee's own leave, without the notes that the approvers write for each other (S, 2026-12-26). The reason
+    for a rejection stays in decision_note."""
+    out = leave_out(lv)
+    for step in out.approvals:
+        step.note = ""
+    if out.status == "approved":
+        out.decision_note = ""
+    return out
+
+
 def approval_steps(lv: LeaveRequest) -> list[S.LeaveStepOut]:
     """Every head of department (when the employee has any), HR, Finance and Manager, in that order, with what each
     decided. A leave approved or rejected before the steps came in has none."""

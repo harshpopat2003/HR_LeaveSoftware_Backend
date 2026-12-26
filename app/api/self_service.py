@@ -149,7 +149,7 @@ def _my_leaves(db: Session, e: Employee) -> list[S.LeaveOut]:
     rows = db.scalars(
         select(LeaveRequest).where(LeaveRequest.employee_id == e.id).order_by(LeaveRequest.start_date.desc())
     )
-    return [present.leave_out(lv) for lv in rows]
+    return [present.own_leave_out(lv) for lv in rows]
 
 
 @router.get("/overview", response_model=S.SelfOverview)
@@ -238,7 +238,7 @@ def apply_for_leave(
     notify.leave_waits(db, lv, leave_svc.open_steps(db, lv))
     db.commit()
     db.refresh(lv)
-    return S.LeaveSaved(leave=present.leave_out(lv), warnings=warnings)
+    return S.LeaveSaved(leave=present.own_leave_out(lv), warnings=warnings)
 
 
 @router.post("/leaves/{leave_id}/cancel", response_model=S.LeaveOut)
@@ -254,4 +254,4 @@ def cancel_my_leave(
         raise conflict(f"This leave is {lv.status}. Ask HR to change it.")
     lv = leave_svc.cancel(db, p, lv, "Withdrawn by the employee")
     db.commit()
-    return present.leave_out(lv)
+    return present.own_leave_out(lv)

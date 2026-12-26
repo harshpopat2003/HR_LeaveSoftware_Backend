@@ -900,3 +900,7 @@ def test_passport_reminder_on_a_leave_from_before_the_approvals(client: TestClie
     r = client.patch(f"/api/v1/leaves/{lv.id}/parts/hr", headers=as_hr, json={"passportCollectedOn": "2026-11-27"})
     assert r.status_code == 200, r.text
     assert due() == [] and e.passport_collected is True
+    # "No" again (S, 2026-12-26): they have it, and the reminder is back
+    r = client.patch(f"/api/v1/leaves/{lv.id}/parts/hr", headers=as_hr, json={"passportCollectedOn": None})
+    assert r.status_code == 200, r.text
+    assert due() == [["Passport collected"]] and e.passport_collected is False
