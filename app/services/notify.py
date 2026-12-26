@@ -4,6 +4,8 @@ Leave: each time an approval opens, the people who can give it are emailed: ever
 employee has any, except one on leave that day), then HR and Finance together once all heads approved, then the Manager
 of the employee's division. When the last one approves, the employee is told.
 
+Leave salary: Finance is told when HR asks for one, and the person who asked is told what Finance answered.
+
 Weekly: HR and the HR manager get one email on Monday morning with the passports and ID cards that need attention
 and the visit visas from a month before they end, until the person is made an employee or cancelled.
 
@@ -21,9 +23,19 @@ from app import email_templates as T
 from app.clock import now_utc, today
 from app.config import get_settings
 from app.deps import HR_ROLES, Principal, Scope, principal_for, scope, visit_check
-from app.models import VISIT_ACTIVE, EmailQueue, Employee, LeaveApproval, LeaveRequest, Role, User, VisitVisa
+from app.models import (
+    VISIT_ACTIVE,
+    EmailQueue,
+    Employee,
+    LeaveApproval,
+    LeaveRequest,
+    LeaveSalaryRequest,
+    Role,
+    User,
+    VisitVisa,
+)
 from app.rules import leave_rules as R
-from app.services import documents, heads, leaves, outbox, passports, visas
+from app.services import documents, heads, leaves, outbox, passports, salary_requests, visas
 from app.services.rules import RulesCache
 
 WEEKLY_WEEKDAY = 0  # Monday
@@ -213,6 +225,37 @@ def heads_no_longer_asked(db: Session) -> None:
         steps = leaves.open_steps(db, lv)
         if "hod" not in steps:
             leave_waits(db, lv, steps)
+
+
+# ---------------------------------------------------------------- leave salary
+def leave_salary_asked(db: Session, r: LeaveSalaryRequest) -> None:
+    """HR asked without a leave: the Finance logins that can approve it. The System Administrator sees it in the app."""
+    e, s = r.employee, get_settings()
+    mail = T.leave_salary_asked(
+        e.full_name, e.emp_no, _works_as(e), r.asker.full_name if r.asker else "HR", r.note, _url("/approvals"),
+        s.app_url, s.email_reply_to,
+    )  # fmt: skip
+    to = set()
+    for u in db.scalars(select(User).where(User.is_active.is_(True), User.leave_emails.is_(True))).unique():
+        p = principal_for(u)
+        if not p.is_admin and p.sees_person(e) and salary_requests.handles(p, r):
+            to.add(address(u).lower())
+    for a in sorted(to - {""}) or [""]:  # "": kept as a record that nobody in Finance could be emailed
+        outbox.queue(db, a, mail, "leave_salary", step="asked")
+
+
+def leave_salary_answered(db: Session, r: LeaveSalaryRequest) -> None:
+    """The person who asked, HR or the employee, unless they answered it themselves."""
+    u, e, s = r.asker, r.employee, get_settings()
+    if u is None or not u.is_active or u.id == r.decided_by:
+        return
+    own = heads.login_key(u) == heads.key(e)
+    office = principal_for(u).can(salary_requests.VIEW) or principal_for(u).can(salary_requests.ASK)
+    link = _url("/leave-salary?view=requests") if office and not own else _url("/me/leave" if own else "/me/team")
+    mail = T.leave_salary_answered(
+        e.full_name, e.emp_no, own, r.status == "approved", r.decision_note, link, s.app_url, s.email_reply_to
+    )
+    outbox.queue(db, address(u), mail, "leave_salary", leave_id=r.leave_id, step="answered")
 
 
 # ---------------------------------------------------------------- weekly

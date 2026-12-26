@@ -507,6 +507,46 @@ def passport_release(
     return Email(subject, _layout(app_url, "Passport release", pre, body, reply_to, why), text)
 
 
+def leave_salary_asked(
+    person: str, emp_no: str, work: str, asked_by: str, note: str, link: str, app_url: str, reply_to: str = ""
+) -> Email:
+    """To Finance, when HR asks for a leave salary without a leave (S, 2026-12-26)."""
+    person = tidy_name(person)
+    title = f"Leave salary requested for {person}"
+    intro = "HR has asked for a leave salary. It waits for the approval of Finance."
+    about = [("Employee", f"{person}, {emp_no}"), ("Works as", work or "Not recorded"), ("Asked by", asked_by)]
+    if note:
+        about.append(("Note", note))
+    body = _title(title) + _para(escape(intro)) + _pairs(about) + _button(link, "Open and decide")
+    text = f"{title}\n\n{intro}\n\n" + "".join(f"{a}: {b}\n" for a, b in about) + f"\nOpen and decide: {link}\n"
+    why = "You get this email because you handle leave salary."
+    return Email(
+        f"Leave salary to approve: {person}", _layout(app_url, "Leave salary", intro, body, reply_to, why), text
+    )
+
+
+def leave_salary_answered(
+    person: str, emp_no: str, own: bool, approved: bool, reason: str, link: str, app_url: str, reply_to: str = ""
+) -> Email:
+    """To the person who asked, once Finance has answered. `own`: they asked for themselves on their leave form."""
+    person = tidy_name(person)
+    word = "approved" if approved else "not approved"
+    title = f"Your leave salary is {word}" if own else f"Leave salary of {person} is {word}"
+    intro = (
+        "Finance has approved it. It is now waiting to be paid."
+        if approved
+        else "Finance has not approved this leave salary request."
+    )
+    about = [] if own else [("Employee", f"{person}, {emp_no}")]
+    if reason:
+        about.append(("Note" if approved else "Reason", reason))
+    label = "See my leave" if own else "See the request"
+    body = _title(title) + _para(escape(intro)) + (_pairs(about) if about else "") + _button(link, label)
+    text = f"{title}\n\n{intro}\n\n" + "".join(f"{a}: {b}\n" for a, b in about) + f"\n{label}: {link}\n"
+    why = "You get this email because you asked for this leave salary."
+    return Email(title, _layout(app_url, "Leave salary", intro, body, reply_to, why), text)
+
+
 @dataclass
 class PassportLine:
     """One person whose passport HR hands out."""

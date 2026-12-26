@@ -11,7 +11,7 @@ from app.db import get_db
 from app.deps import PageParams, Principal, current_principal, paging, require, require_leave_approver, scope
 from app.errors import AppError, conflict, not_found
 from app.models import LeaveAdjustment, LeaveRequest, LeaveType
-from app.services import audit, employees, facts, notify, present
+from app.services import audit, employees, facts, notify, present, salary_requests
 from app.services import leaves as svc
 from app.services.rules import RulesCache
 
@@ -26,6 +26,7 @@ def _out(p: Principal, lv: LeaveRequest) -> S.LeaveOut:
     db = object_session(lv)
     assert db is not None
     out = present.leave_out(lv, svc.signable_steps(db, p, lv), svc.updatable_parts(p, lv))
+    out.answers_leave_salary = "finance" in out.my_steps and svc.answers_salary(p, lv) is not None
     if lv.status == "pending" and p.can(svc.STAND_IN):
         now = svc.open_steps(db, lv)
         for s in out.approvals:
@@ -156,7 +157,7 @@ def create_leave(
     """Records a leave, with the approver's own approval when they give it on the form. All of it is saved or
     nothing (S, 2026-12-25: a leave saved without its approval was refused as an overlap at the next try)."""
     e = employees.get(db, p, body.employee_id)
-    svc.check_required(body.model_dump())
+    svc.check_required(body.model_dump(), e)
     lv, warnings = svc.create(db, p, e, body)
     if body.decision:
         lv = _decide_or_undo(db, p, lv, body.decision)
@@ -213,9 +214,13 @@ def approve_leave(
     """Signs the Manager, HR or Finance approval (body.step), or every open step this login can sign."""
     lv = svc.get(db, p, leave_id)
     before = svc.open_steps(db, lv)
+    salary = salary_requests.of_leave(lv)
+    asked = salary is not None and salary.status == "waiting"
     head = (body.head_kind, body.head_id) if body and body.head_id is not None else None
     lv = svc.approve(db, p, lv, body.note if body else "", body.step if body else None, body, head)
     notify.leave_moved(db, lv, before)
+    if salary is not None and asked and salary.decided_at is not None:
+        notify.leave_salary_answered(db, salary)
     db.commit()
     return _out(p, lv)
 

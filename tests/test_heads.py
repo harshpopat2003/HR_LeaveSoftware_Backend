@@ -441,3 +441,29 @@ def test_one_waiting_leave_and_days_left(client: TestClient, db: Session, as_hr,
         x.status = "cancelled"
     db.commit()
     assert client.post(ways[0][0], json=form | dates(200, 201), headers=hm).status_code == 201
+
+
+def test_who_signs_where_on_the_printed_form(client: TestClient, db: Session, as_hr, headers_for) -> None:  # type: ignore[no-untyped-def]
+    """S, 2026-12-26: every approval is signed on the form with name and date. The Manager signs as DGM for PLASTIC
+    and as GM for the other divisions."""
+    head, plastic, trading = _free_employees(db, 3)
+    plastic.division, trading.division = "PLASTIC", "TRADING"
+    hh = headers_for(_make_head(db, head))
+    client.put(f"{API}/heads/{head.id}/team", json={"employeeIds": [plastic.id, trading.id]}, headers=as_hr)
+    t = clock.today()
+    boxes = {}
+    for e in (plastic, trading):
+        lv = _leave(client, as_hr, e, (t + timedelta(days=30)).isoformat(), (t + timedelta(days=34)).isoformat())
+        boxes[e.id] = [x["signBox"] for x in lv["approvals"]]
+        assert all(x["signedOn"] is None and x["decidedBy"] is None for x in lv["approvals"])
+    assert boxes[plastic.id] == ["department_head", "hr_manager", "finance", "dgm"]
+    assert boxes[trading.id] == ["department_head", "hr_manager", "finance", "gm"]
+    # the head signs one leave; the administrator signs the other in their place
+    ids = {x["employeeId"]: x["id"] for x in client.get(f"{API}/leaves?status=pending", headers=as_hr).json()["items"]}
+    assert client.post(f"{API}/self/team/leaves/{ids[plastic.id]}/approve", json={}, headers=hh).status_code == 200
+    r = client.post(f"{API}/leaves/{ids[trading.id]}/approve", json={"step": "hod"}, headers=headers_for("admin"))
+    assert r.status_code == 200, r.text
+    own, stood_in = (client.get(f"{API}/leaves/{ids[e.id]}", headers=as_hr).json() for e in (plastic, trading))
+    assert own["approvals"][0]["decidedBy"] and own["approvals"][0]["signedFor"] == ""
+    assert own["approvals"][0]["signedOn"] is not None and own["approvals"][1]["signedOn"] is None
+    assert stood_in["approvals"][0]["signedFor"] == head.full_name

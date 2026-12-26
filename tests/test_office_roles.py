@@ -15,6 +15,7 @@ IT, EMPLOYEE, HEAD = "it_asset_handler", "employee", "head_of_department"
 WHO = {
     "leave_salary.view": {ADMIN, MANAGER, HR_MANAGER, FINANCE},
     "leave_salary.manage": {ADMIN, FINANCE},
+    "leave_salary.request": {ADMIN, HR_MANAGER, HR},
     "increments.manage": {ADMIN, MANAGER, HR_MANAGER, FINANCE},
     "documents.view": {ADMIN, MANAGER, HR_MANAGER, HR, FINANCE},
     "documents.edit": {ADMIN, MANAGER, HR_MANAGER, HR, FINANCE},

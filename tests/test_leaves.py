@@ -780,7 +780,7 @@ def test_leave_salary_and_supervisor_are_mandatory(client: TestClient, as_hr, em
     """S, 2026-12-25: on all three leave forms. An approved leave from before can still be completed without them."""
     url = "/api/v1/leaves"
     dates = {"startDate": "2027-08-02", "endDate": "2027-08-03"}
-    body = {"employeeId": emp("SPE156").id, "leaveType": "emergency", **dates}
+    body = {"employeeId": emp("SPE160").id, "leaveType": "emergency", **dates}
     r = client.post(url, json=body, headers=as_hr)
     assert r.status_code == 422
     text = r.json()["error"]["message"]
@@ -793,6 +793,10 @@ def test_leave_salary_and_supervisor_are_mandatory(client: TestClient, as_hr, em
     one = f"{url}/{r.json()['leave']['id']}"
     assert client.patch(one, json={"supervisorName": ""}, headers=as_hr).status_code == 422
     assert client.patch(one, json={"reason": "Family"}, headers=as_hr).status_code == 200
+    # someone who gets no leave salary is not asked about it (S, 2026-12-26)
+    none = body | {"employeeId": emp("SPE156").id, "supervisorName": "Head", "supervisorDesignation": "Manager"}
+    r = client.post(url, json=none, headers=as_hr)
+    assert r.status_code == 201 and r.json()["leave"]["leaveSalaryRequested"] is False, r.text
 
 
 def test_passport_with_the_company_follows_the_leave(client: TestClient, as_hr, as_manager, emp, db: Session) -> None:

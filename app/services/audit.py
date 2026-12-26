@@ -22,6 +22,7 @@ from app.models import (
     LeaveAdjustment,
     LeaveRequest,
     LeaveSalaryPayment,
+    LeaveSalaryRequest,
     LeaveType,
     Role,
     User,
@@ -55,6 +56,7 @@ AREAS = {
     "leave_type": "Leaves",
     "air_ticket": "Air tickets",
     "leave_salary_payment": "Leave salary",
+    "leave_salary_request": "Leave salary",
     "visit_visa": "Visas",
     "cancellation": "Visas",
     "rule_set": "Rules",
@@ -137,6 +139,9 @@ def describe(db: Session, entity: str, entity_id: int | None, data: dict[str, An
             c = db.get(Cancellation, cid) if cid else None
             who = _emp(db, emp) or (f"{c.emp_code} {c.full_name}".strip() if c else "")
             return f"Leave salary of {who}"
+        if entity == "leave_salary_request":
+            ask = db.get(LeaveSalaryRequest, entity_id) if entity_id else None
+            return f"Leave salary request of {_emp(db, ask.employee_id if ask else d.get('employee_id'))}"
         if entity == "visit_visa":
             v = db.get(VisitVisa, entity_id) if entity_id else None
             return f"{v.code} {v.full_name}" if v else f"{d.get('code', '')} {d.get('full_name', '')}".strip()
@@ -232,6 +237,7 @@ _PATHS = {
     "leave-types": ("Leaves", "a leave type"),
     "tickets": ("Air tickets", "an air ticket"),
     "leave-salary": ("Leave salary", "a leave salary payment"),
+    "leave-salary-requests": ("Leave salary", "a leave salary request"),
     "visit-visas": ("Visas", "a visit visa"),
     "cancellations": ("Visas", "a cancelled visa"),
     "cancel": ("Visas", "a visa cancellation"),

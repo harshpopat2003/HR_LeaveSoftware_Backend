@@ -14,6 +14,11 @@ def today() -> date:
     return datetime.now(ZoneInfo(get_settings().timezone)).date()
 
 
+def local_date(at: datetime) -> date:
+    """The day of a stored time, as it was in Dubai."""
+    return at.astimezone(ZoneInfo(get_settings().timezone)).date()
+
+
 def now_utc() -> datetime:
     return datetime.now(UTC)
 

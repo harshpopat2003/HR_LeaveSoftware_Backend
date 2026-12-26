@@ -299,6 +299,7 @@ def team_leave_form(
         else None,
         balances=[present.balance_out(x) for x in facts.balances(e, b, t, rules)],
         leave_types=list_leave_types(False, p, db),
+        leave_salary_eligible=e.leave_salary_eligible,
         colleagues=[S.Colleague(id=x.id, emp_no=x.emp_no, name=x.full_name, designation=x.designation) for x in rows]
         + [
             S.Colleague(id=v.id, emp_no=v.code, name=v.full_name, designation=v.designation, kind="visit_visa")
@@ -333,7 +334,7 @@ def record_team_leave(
         raise conflict("Only active employees can have leave recorded here. Ask HR.")
     if body.end_date < body.start_date:
         raise invalid("The last day is before the first day.", {"field": "endDate"})
-    leave_svc.check_required(body.model_dump())
+    leave_svc.check_required(body.model_dump(), e)
     leave_svc.check_cover(db, e, body.alternate_employee_id, body.alternate_visit_visa_id)
     lv, warnings = leave_svc.create(db, p, e, S.LeaveIn(**body.model_dump()), within_balance=True)
     # already there when they are on leave themselves (passed over)

@@ -552,6 +552,14 @@ DEPARTMENT_STEPS = ("hr", "finance")
 HOD_AWAY_NOTE = "Head of department on leave"
 
 
+def sign_box(step: str, division: str) -> str:
+    """The box of the printed leave form in which a step is signed (S, 2026-12-26). The Manager signs as the Deputy
+    General Manager for PLASTIC and as the General Manager for every other division."""
+    if step == "manager":
+        return "dgm" if division.strip().upper() == "PLASTIC" else "gm"
+    return {"hod": "department_head", "hr": "hr_manager", "finance": "finance"}[step]
+
+
 def open_steps(decisions: dict[str, str], heads_waiting: bool) -> list[str]:
     """The steps that can be signed now, in order: the heads of department (while one still has to approve), then HR
     and Finance, then the Manager."""

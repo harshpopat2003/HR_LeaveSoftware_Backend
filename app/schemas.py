@@ -753,7 +753,9 @@ class SelfOverview(Camel):
 
     summary: "EmployeeSummary"
     leaves: list["LeaveOut"]
+    leave_salary: "LeaveSalaryBrief | None" = None  # asked for by HR, apart from a leave: the last one
     leave_types: list["LeaveTypeOut"]
+    leave_salary_eligible: bool = True  # someone who gets none is not asked about it on the form
     can_apply: bool  # only an active employee can apply
 
 
@@ -814,6 +816,9 @@ class StepPartIn(CamelIn):
 
 class DecisionIn(StepPartIn):
     note: str = Field("", max_length=2000)
+    # Finance: the answer to the leave salary that was asked for with this leave (S, 2026-12-26)
+    leave_salary: Literal["approved", "rejected"] | None = None
+    leave_salary_note: str = Field("", max_length=1000)
     step: str | None = None  # manager | hr | finance; empty = every open step this login can sign
     head_id: int | None = None  # step hod, approving in someone's place: which head of department
     head_kind: Literal["employee", "visit_visa"] = "employee"
@@ -837,6 +842,10 @@ class LeaveStepOut(Camel):
     decided_by: str | None = None
     decided_at: datetime | None = None
     note: str = ""
+    # the printed form (S, 2026-12-26): where the step is signed, on which day, and if someone signed for the head
+    sign_box: Literal["department_head", "hr_manager", "finance", "dgm", "gm"]
+    signed_on: date | None = None
+    signed_for: str = ""
 
 
 class ValidationOut(Camel):
@@ -844,6 +853,16 @@ class ValidationOut(Camel):
     errors: list[str]
     warnings: list[str]
     days: int
+
+
+class LeaveSalaryBrief(Camel):
+    """Where a leave salary request stands, without the months or the voucher (S, 2026-12-26)."""
+
+    status: Literal["waiting", "approved", "rejected", "paid", "closed"]
+    reason: str = ""  # why it was rejected or closed
+    paid_on: date | None = None
+    requested_on: date
+    with_leave: bool = False
 
 
 class LeaveOut(Camel):
@@ -876,6 +895,8 @@ class LeaveOut(Camel):
     contact_home: str
     contact_alternate: str
     leave_salary_requested: bool | None
+    leave_salary: LeaveSalaryBrief | None = None  # the request made from this form
+    answers_leave_salary: bool = False  # the signed-in login must answer it when it approves as Finance
     travel_from: str
     travel_to: str
     supervisor_name: str
@@ -934,6 +955,7 @@ class TeamLeaveForm(Camel):
     last_leave: LeaveBrief | None  # S, 2026-12-25: shown while the leave is recorded
     balances: list[BalanceOut]
     leave_types: list[LeaveTypeOut]
+    leave_salary_eligible: bool = True
     colleagues: list[Colleague]
     can_apply: bool
 
@@ -1594,6 +1616,59 @@ class LeaveSalaryOut(Camel):
     voucher: str
     note: str
     recorded_by: str | None
+
+
+LeaveSalaryRequestStatus = Literal["waiting", "approved", "rejected", "paid", "closed"]
+
+
+class LeaveSalaryRequestIn(CamelIn):
+    note: str = Field("", max_length=1000)
+
+
+class LeaveSalaryDecisionIn(CamelIn):
+    note: str = Field("", max_length=1000)
+
+
+class LeaveSalaryPayIn(CamelIn):
+    """The payment of an approved request: here the months and the voucher must be filled in."""
+
+    period_from: date
+    period_to: date
+    paid_on: date
+    voucher: str = Field(min_length=1, max_length=100)
+    note: str = Field("", max_length=1000)
+
+
+class LeaveSalaryRequestOut(Camel):
+    id: int
+    employee_id: int
+    emp_no: str
+    person_name: str
+    source: Literal["leave", "hr"]
+    status: LeaveSalaryRequestStatus
+    note: str
+    requested_by: str | None
+    requested_at: datetime
+    leave_ref: str | None
+    leave_type: str | None
+    leave_from: date | None
+    leave_to: date | None
+    leave_status: str | None
+    with_leave: bool  # still to be answered in the same window as the leave
+    decided_by: str | None
+    decided_at: datetime | None
+    decision_note: str
+    closed_note: str
+    payment_id: int | None
+    paid_on: date | None
+    # only for logins that see leave salary
+    period_from: date | None
+    period_to: date | None
+    voucher: str
+    # what the signed-in login can do now
+    can_decide: bool
+    can_pay: bool
+    can_withdraw: bool
 
 
 # ---------------------------------------------------------------- assets

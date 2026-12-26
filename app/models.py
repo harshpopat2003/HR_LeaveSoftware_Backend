@@ -347,6 +347,9 @@ class LeaveRequest(Tracked, Base):
     approvals: Mapped[list["LeaveApproval"]] = relationship(
         back_populates="leave", lazy="selectin", cascade="all, delete-orphan", order_by="LeaveApproval.id"
     )
+    salary_requests: Mapped[list["LeaveSalaryRequest"]] = relationship(
+        back_populates="leave", lazy="selectin", order_by="LeaveSalaryRequest.id", passive_deletes=True
+    )
 
 
 class LeaveApproval(Base):
@@ -452,6 +455,50 @@ class LeaveSalaryPayment(Tracked, Base):
     paid_on: Mapped[date | None] = mapped_column(Date)
     voucher: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
     note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+
+
+class LeaveSalaryRequest(Tracked, Base):
+    """Someone asked for a leave salary (S, 2026-12-26): HR, or a leave form that says Yes. Finance approves or rejects
+    it and then fills in the payment. 'closed': withdrawn, or its leave was rejected or cancelled before it was paid."""
+
+    __tablename__ = "leave_salary_requests"
+    __table_args__ = (
+        CheckConstraint("source IN ('leave', 'hr')", name="ck_leave_salary_requests_source"),
+        CheckConstraint(
+            "status IN ('waiting', 'approved', 'rejected', 'paid', 'closed')", name="ck_leave_salary_requests_status"
+        ),
+        Index("ix_leave_salary_requests_employee", "employee_id"),
+        Index("ix_leave_salary_requests_leave", "leave_id"),
+        Index("ix_leave_salary_requests_payment", "payment_id"),
+        # one open request per person
+        Index(
+            "ux_leave_salary_requests_open",
+            "employee_id",
+            unique=True,
+            postgresql_where=text("status IN ('waiting', 'approved')"),
+        ),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    employee_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False
+    )
+    source: Mapped[str] = mapped_column(String(10), nullable=False)
+    leave_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("leave_requests.id", ondelete="SET NULL"))
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="waiting")
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")  # from HR to Finance
+    decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    closed_note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    payment_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("leave_salary_payments.id", ondelete="SET NULL")
+    )
+
+    employee: Mapped[Employee] = relationship(lazy="joined")
+    leave: Mapped[LeaveRequest | None] = relationship(back_populates="salary_requests", lazy="joined")
+    payment: Mapped[LeaveSalaryPayment | None] = relationship(lazy="joined")
+    decider: Mapped["User | None"] = relationship(foreign_keys=[decided_by], lazy="joined")
+    asker: Mapped["User | None"] = relationship(foreign_keys="LeaveSalaryRequest.created_by", lazy="joined")
 
 
 # ---------------------------------------------------------------- users and permissions
@@ -1242,7 +1289,7 @@ class EmailQueue(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     kind: Mapped[str] = mapped_column(
         String(20), nullable=False
-    )  # leave_step | leave_approved | weekly | passport_release
+    )  # leave_step | leave_approved | weekly | passport_release | leave_salary
     once_key: Mapped[str | None] = mapped_column(String(80), unique=True)  # the same key is never sent twice
     leave_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("leave_requests.id", ondelete="CASCADE"))
     step: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")

@@ -24,7 +24,7 @@ from app.models import (
     VisitVisa,
 )
 from app.rules import leave_rules as R
-from app.services import audit, facts, heads, passports
+from app.services import audit, facts, heads, passports, salary_requests
 from app.services.present import FORM_FIELDS
 from app.services.rules import for_company
 
@@ -121,9 +121,12 @@ def _check_form(db: Session, e: Employee, f: dict[str, Any]) -> None:
         raise invalid("The passport is collected before it was released.", {"field": "passportCollectedOn"})
 
 
-def check_required(form: dict[str, Any]) -> None:
-    """The fields that must be filled on every leave form (R.FORM_REQUIRED_LABEL)."""
-    missing = R.form_missing(form)
+def check_required(form: dict[str, Any], e: Employee) -> None:
+    """The fields that must be filled on every leave form (R.FORM_REQUIRED_LABEL). Someone who gets no leave salary is
+    not asked about it."""
+    missing = R.form_missing(
+        {k: v for k, v in form.items() if k != "leave_salary_requested" or e.leave_salary_eligible}
+    )
     if missing:
         raise invalid(" ".join(missing.values()), {"field": to_camel(next(iter(missing)))})
 
@@ -153,11 +156,15 @@ def create(
         created_by=p.id,
         updated_by=p.id,
     )
+    if not e.leave_salary_eligible:
+        lv.leave_salary_requested = False
     db.add(lv)
     _flush_or_overlap(db)
     heads.pass_over_away(db, lv)
     sync_ticket(db, p, lv)
     passports.follow_leave(db, p, lv, (None, None))
+    db.refresh(lv, ["salary_requests"])
+    salary_requests.follow_leave(db, p, lv)
     audit.record(db, p.id, "create", "leave_request", lv.id, e.company_id, after=audit.snap(lv))
     return lv, v.warnings
 
@@ -224,7 +231,7 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
     _check_form(db, lv.employee, {k: changes.get(k, getattr(lv, k)) for k in FORM_FIELDS})
     if lv.status == "approved" and changes and set(changes) <= LATER_FIELDS:
         # HR records the company ticket and the later parts of the form at any time, also after approval.
-        before, passport = audit.snap(lv), _passport_dates(lv)
+        before, passport, salary = audit.snap(lv), _passport_dates(lv), lv.leave_salary_requested
         _apply_form(lv, changes)
         refresh_days(db, lv)
         if "ticket_provided" in changes:
@@ -235,6 +242,7 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
         db.flush()
         sync_ticket(db, p, lv)
         passports.follow_leave(db, p, lv, passport)
+        salary_requests.follow_leave(db, p, lv, salary)
         audit.record(
             db, p.id, "update", "leave_request", lv.id, lv.employee.company_id, before=before, after=audit.snap(lv)
         )
@@ -250,8 +258,10 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
         if k in changes and changes[k] is None:
             raise invalid(f"{k} cannot be empty.", {"field": k})
     if lv.status == "pending":
-        check_required(changes)  # what the form sends must be filled; an approved leave from before stays as it is
-    before, passport = audit.snap(lv), _passport_dates(lv)
+        check_required(
+            changes, lv.employee
+        )  # what the form sends must be filled; an approved leave from before stays as it is
+    before, passport, salary = audit.snap(lv), _passport_dates(lv), lv.leave_salary_requested
     lt = leave_type(db, changes["leave_type"]) if "leave_type" in changes else lv.leave_type
     start = changes.get("start_date", lv.start_date)
     end = changes.get("end_date", lv.end_date)
@@ -277,6 +287,7 @@ def update(db: Session, p: Principal, lv: LeaveRequest, body: S.LeavePatch) -> t
         heads.pass_over_away(db, lv)
     sync_ticket(db, p, lv)
     passports.follow_leave(db, p, lv, passport)
+    salary_requests.follow_leave(db, p, lv, salary)
     audit.record(
         db, p.id, "update", "leave_request", lv.id, lv.employee.company_id, before=before, after=audit.snap(lv)
     )
@@ -300,6 +311,7 @@ def _decide(
     sync_ticket(db, p, lv)  # a rejected or cancelled leave gives back its ticket
     if status in ("rejected", "cancelled"):
         passports.leave_dropped(db, p, lv)
+        salary_requests.follow_leave(db, p, lv)
     audit.record(
         db,
         p.id,
@@ -495,6 +507,13 @@ def _sign(
     return lv
 
 
+def answers_salary(p: Principal, lv: LeaveRequest) -> salary_requests.LeaveSalaryRequest | None:
+    """The leave salary that this login answers when it approves the leave as Finance (S, 2026-12-26). Someone who
+    approves in the place of Finance without the right to handle leave salary does not: Finance answers it later."""
+    r = salary_requests.of_leave(lv)
+    return r if r is not None and r.status == "waiting" and salary_requests.handles(p, r) else None
+
+
 def approve(
     db: Session,
     p: Principal,
@@ -503,9 +522,12 @@ def approve(
     step: str | None = None,
     body: S.StepPartIn | None = None,
     head: heads.HeadKey | None = None,
+    *,
+    on_form: bool = False,
 ) -> LeaveRequest:
     """Signs this login's approval step(s) with what HR / Finance fill in. The leave turns approved once every
-    step approved: every head of department (if any), HR, Finance and Manager."""
+    step approved: every head of department (if any), HR, Finance and Manager. on_form: the approval is given while
+    saving the leave form, where the leave salary is not asked; it then waits for Finance on its own."""
     _lock_pending(db, lv)
     absent = None
     if step is not None and in_place(db, p, lv, step, head):
@@ -515,6 +537,12 @@ def approve(
     else:
         steps = _steps(db, p, lv, step)
     _fill_parts(db, p, lv, steps, body or S.StepPartIn(), require=True)
+    if "finance" in steps and not on_form and (r := answers_salary(p, lv)) is not None:
+        answer = body.leave_salary if isinstance(body, S.DecisionIn) else None
+        if answer is None:
+            raise invalid(salary_requests.ANSWER_FIRST, {"field": "leaveSalary"})
+        assert isinstance(body, S.DecisionIn)  # noqa: S101 - it gave the answer
+        salary_requests.decide(db, p, r, answer, body.leave_salary_note)
     lv = _sign(db, p, lv, steps, "approved", note, absent)
     while step is None and p.is_admin and lv.status == "pending" and (more := open_steps(db, lv)):
         lv = _sign(db, p, lv, more, "approved", note)  # the administrator's one click signs every step in order
@@ -540,7 +568,7 @@ def decide_with_save(db: Session, p: Principal, lv: LeaveRequest, decision: str)
         )
     if decision == "rejected":
         return reject(db, p, lv, lv.reason or "Rejected when recorded")
-    return approve(db, p, lv, "")
+    return approve(db, p, lv, "", on_form=True)
 
 
 def update_part(db: Session, p: Principal, lv: LeaveRequest, step: str, body: S.StepPartIn) -> LeaveRequest:

@@ -87,9 +87,15 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Item(
                 "leave_salary.manage",
-                "Record leave salary",
-                "Mark a leave salary as paid and correct a payment.",
+                "Approve and record leave salary",
+                "Approve or reject a request, fill in the payment, and record or correct a payment.",
                 ("leave_salary.view",),
+            ),
+            Item(
+                "leave_salary.request",
+                "Request leave salary",
+                "Ask Finance for an employee's leave salary and see where the request stands. No payments are shown.",
+                ("employees.view",),
             ),
         ),
     ),

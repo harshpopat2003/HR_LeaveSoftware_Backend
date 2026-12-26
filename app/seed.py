@@ -104,6 +104,7 @@ PERMISSIONS = [
     ("increments.manage", "See and record salary increments with their documents", "Increments"),
     ("leave_salary.view", "See leave salary: who is paid, until when, and what is due", "Leave salary"),
     ("leave_salary.manage", "Record and correct leave salary payments", "Leave salary"),
+    ("leave_salary.request", "Request leave salary for an employee", "Leave salary"),
     ("licenses.view", "View trade licenses and their documents", "Company"),
     ("licenses.manage", "Add trade licenses, upload and renew their documents", "Company"),
 ]
@@ -159,6 +160,7 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "leaves.stand_in",
             "team.assign",
             "leave_salary.view",
+            "leave_salary.request",
             "increments.manage",
             "documents.view",
             "documents.edit",
@@ -178,7 +180,8 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
     (
         "hr",
         "HR",
-        "Enters and edits employees and leaves, and tracks document renewals. Does not see leave salary or increments.",
+        "Enters and edits employees and leaves, and tracks document renewals. Asks for leave salary, but does not see "
+        "payments or increments.",
         [
             "dashboard.view",
             "employees.view",
@@ -187,6 +190,7 @@ ROLES: list[tuple[str, str, str, list[str]]] = [
             "leaves.view",
             "leaves.edit",
             "team.assign",
+            "leave_salary.request",
             "documents.view",
             "documents.edit",
             "files.view",

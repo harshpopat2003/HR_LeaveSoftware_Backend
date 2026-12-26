@@ -128,13 +128,13 @@ def test_roles(client: TestClient, as_admin: dict[str, str], db: Session) -> Non
     }
     assert sorted(roles["employee"]["permissions"]) == ["assets.people", "self.view"]
     assert sorted(roles["head_of_department"]["permissions"]) == ["assets.people", "self.view", "team.leaves"]
-    assert len(roles["administrator"]["permissions"]) == 29 and roles["hr"]["userCount"] == 2
+    assert len(roles["administrator"]["permissions"]) == 30 and roles["hr"]["userCount"] == 2
     assert all("team.assign" in roles[k]["permissions"] for k in ("administrator", "manager", "hr", "finance"))
     assert (
         "assets.approve" in roles["manager"]["permissions"] and "employees.edit" not in roles["manager"]["permissions"]
     )
     perms = client.get("/api/v1/permissions", headers=as_admin).json()
-    assert len(perms) == 31
+    assert len(perms) == 32
     r = client.post(
         "/api/v1/roles",
         json={"key": "auditor", "name": "Auditor", "permissions": ["dashboard.view", "data.export"]},

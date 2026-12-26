@@ -4,7 +4,7 @@ from datetime import date
 from typing import TYPE_CHECKING
 
 from app import schemas as S
-from app.clock import today
+from app.clock import local_date, today
 from app.models import (
     AirTicket,
     Company,
@@ -17,7 +17,7 @@ from app.models import (
     VisitVisa,
 )
 from app.rules import leave_rules as R
-from app.services import accommodation, passports
+from app.services import accommodation, passports, salary_requests
 from app.services.rules import RulesCache
 
 if TYPE_CHECKING:
@@ -184,6 +184,7 @@ def leave_out(lv: LeaveRequest, my_steps: list[str] | None = None, my_parts: lis
         ticket_provided=lv.ticket_provided,
         ticket_note=lv.ticket_note,
         **{k: getattr(lv, k) for k in FORM_FIELDS},
+        leave_salary=salary_requests.brief(r) if (r := salary_requests.of_leave(lv)) else None,
         alternate_employee=f"{lv.alternate.emp_no} {lv.alternate.full_name}"
         if lv.alternate
         else f"{lv.alternate_visa.code} {lv.alternate_visa.full_name}"
@@ -215,6 +216,13 @@ def approval_steps(lv: LeaveRequest) -> list[S.LeaveStepOut]:
         return []
     db = object_session(lv)
 
+    def for_head(a: LeaveApproval | None, person: Employee | VisitVisa | None) -> str:
+        """The head's name when another login approved in their place."""
+        if a is None or a.decider is None or person is None:
+            return ""
+        own = a.decider.visit_visa_id if isinstance(person, VisitVisa) else a.decider.employee_id
+        return "" if own == person.id else person.full_name
+
     def out(key: str, a: LeaveApproval | None, person: Employee | VisitVisa | None = None) -> S.LeaveStepOut:
         return S.LeaveStepOut(
             step=key,
@@ -226,6 +234,9 @@ def approval_steps(lv: LeaveRequest) -> list[S.LeaveStepOut]:
             decided_by=a.decider.full_name if a and a.decider else None,
             decided_at=a.decided_at if a else None,
             note=a.note if a else "",
+            sign_box=R.sign_box(key, lv.employee.division),
+            signed_on=local_date(a.decided_at) if a and a.decider and a.decided_at else None,
+            signed_for=for_head(a, person),
         )
 
     steps = [out("hod", a, a.head or a.visit_head) for a in lv.approvals if a.step == "hod"]

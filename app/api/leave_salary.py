@@ -1,4 +1,5 @@
-"""Leave salary payments: list, record, edit, delete. The due dates are worked out in the browser.
+"""Leave salary payments: list, record, edit, delete. The due dates are worked out in the browser. Leave salary
+requests (S, 2026-12-26): ask, approve or reject, take back, fill in the payment.
 
 A payment belongs to an employee, or, for someone who left before the app and is only on the cancelled
 visa list, to their cancelled visa record."""
@@ -9,10 +10,11 @@ from sqlalchemy.orm import Session
 
 from app import schemas as S
 from app.db import get_db
-from app.deps import PageParams, Principal, ensure_person, paging, require, scope
+from app.deps import PageParams, Principal, ensure_person, paging, require, require_any, scope
 from app.errors import invalid, not_found
-from app.models import Cancellation, Employee, LeaveSalaryPayment
-from app.services import audit, employees
+from app.models import Cancellation, Employee, LeaveSalaryPayment, LeaveSalaryRequest
+from app.services import audit, employees, notify
+from app.services import salary_requests as svc
 
 router = APIRouter(tags=["leave salary"])
 
@@ -65,6 +67,7 @@ def _create(db: Session, p: Principal, x: LeaveSalaryPayment, company_id: int | 
     db.add(x)
     db.flush()
     audit.record(db, p.id, "create", "leave_salary_payment", x.id, company_id, after=audit.snap(x))
+    svc.paid_directly(db, p, x)
     db.commit()
 
 
@@ -162,6 +165,96 @@ def delete_payment(
     x, e, _ = _get(db, p, payment_id)
     company = e.company_id if e else None
     audit.record(db, p.id, "delete", "leave_salary_payment", x.id, company, before=audit.snap(x))
+    svc.payment_deleted(db, p, x)
     db.delete(x)
     db.commit()
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------- requests
+@router.get("/leave-salary-requests", response_model=S.Page[S.LeaveSalaryRequestOut])
+def list_requests(
+    company_id: int | None = None,
+    employee_id: int | None = None,
+    status: S.LeaveSalaryRequestStatus | None = None,
+    pp: PageParams = Depends(paging),
+    p: Principal = Depends(require_any(svc.VIEW, svc.ASK)),
+    db: Session = Depends(get_db),
+) -> S.Page[S.LeaveSalaryRequestOut]:
+    """Newest first. HR sees the request and its status; the months and the voucher only with "See leave salary"."""
+    stmt = svc.list_stmt(scope(p, company_id), employee_id, status)
+    total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
+    rows = db.scalars(stmt.order_by(LeaveSalaryRequest.id.desc()).offset(pp.offset).limit(pp.size)).unique()
+    return S.Page(items=[svc.out(p, r) for r in rows], total=total, page=pp.page, size=pp.size)
+
+
+@router.post("/employees/{employee_id}/leave-salary-requests", response_model=S.LeaveSalaryRequestOut, status_code=201)
+def ask_for_leave_salary(
+    employee_id: int,
+    body: S.LeaveSalaryRequestIn,
+    p: Principal = Depends(require(svc.ASK)),
+    db: Session = Depends(get_db),
+) -> S.LeaveSalaryRequestOut:
+    """HR asks for an employee's leave salary without a leave. It goes straight to Finance."""
+    r = svc.ask(db, p, employees.get(db, p, employee_id), body.note)
+    notify.leave_salary_asked(db, r)
+    db.commit()
+    return svc.out(p, r)
+
+
+@router.post("/leave-salary-requests/{request_id}/approve", response_model=S.LeaveSalaryRequestOut)
+def approve_request(
+    request_id: int,
+    body: S.LeaveSalaryDecisionIn | None = None,
+    p: Principal = Depends(require(svc.MANAGE)),
+    db: Session = Depends(get_db),
+) -> S.LeaveSalaryRequestOut:
+    r = svc.answer(db, p, svc.get(db, p, request_id), "approved", body.note if body else "")
+    notify.leave_salary_answered(db, r)
+    db.commit()
+    return svc.out(p, r)
+
+
+@router.post("/leave-salary-requests/{request_id}/reject", response_model=S.LeaveSalaryRequestOut)
+def reject_request(
+    request_id: int,
+    body: S.LeaveSalaryDecisionIn,
+    p: Principal = Depends(require(svc.MANAGE)),
+    db: Session = Depends(get_db),
+) -> S.LeaveSalaryRequestOut:
+    r = svc.answer(db, p, svc.get(db, p, request_id), "rejected", body.note)
+    notify.leave_salary_answered(db, r)
+    db.commit()
+    return svc.out(p, r)
+
+
+@router.post("/leave-salary-requests/{request_id}/take-back", response_model=S.LeaveSalaryRequestOut)
+def take_back_approval(
+    request_id: int, p: Principal = Depends(require(svc.MANAGE)), db: Session = Depends(get_db)
+) -> S.LeaveSalaryRequestOut:
+    """Approved by mistake and not paid yet: the request waits for Finance again."""
+    r = svc.take_back(db, p, svc.get(db, p, request_id))
+    db.commit()
+    return svc.out(p, r)
+
+
+@router.post("/leave-salary-requests/{request_id}/withdraw", response_model=S.LeaveSalaryRequestOut)
+def withdraw_request(
+    request_id: int, p: Principal = Depends(require(svc.ASK)), db: Session = Depends(get_db)
+) -> S.LeaveSalaryRequestOut:
+    r = svc.withdraw(db, p, svc.get(db, p, request_id))
+    db.commit()
+    return svc.out(p, r)
+
+
+@router.post("/leave-salary-requests/{request_id}/pay", response_model=S.LeaveSalaryRequestOut)
+def pay_request(
+    request_id: int,
+    body: S.LeaveSalaryPayIn,
+    p: Principal = Depends(require(svc.MANAGE)),
+    db: Session = Depends(get_db),
+) -> S.LeaveSalaryRequestOut:
+    """Fills in the payment of an approved request; it then counts as a leave salary payment."""
+    r = svc.pay(db, p, svc.get(db, p, request_id), body)
+    db.commit()
+    return svc.out(p, r)

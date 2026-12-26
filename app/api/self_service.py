@@ -13,9 +13,9 @@ from app.api.leaves import list_leave_types
 from app.db import get_db
 from app.deps import Principal, current_principal, require
 from app.errors import conflict, invalid, not_found
-from app.models import Asset, AssetCategory, AssetMovement, Employee, LeaveRequest
+from app.models import Asset, AssetCategory, AssetMovement, Employee, LeaveRequest, LeaveSalaryRequest
 from app.rules import leave_rules as R
-from app.services import asset_files, audit, notify, people, present, refs
+from app.services import asset_files, audit, notify, people, present, refs, salary_requests
 from app.services import employees as emp_svc
 from app.services import leaves as leave_svc
 from app.services.rules import RulesCache, for_company
@@ -152,6 +152,12 @@ def _my_leaves(db: Session, e: Employee) -> list[S.LeaveOut]:
     return [present.own_leave_out(lv) for lv in rows]
 
 
+def _asked_by_hr(db: Session, e: Employee) -> S.LeaveSalaryBrief | None:
+    """The last leave salary request without a leave; one made with a leave shows on that leave."""
+    r = db.scalar(salary_requests.list_stmt(None, e.id).order_by(LeaveSalaryRequest.id.desc()).limit(1))
+    return salary_requests.brief(r) if r is not None and r.leave_id is None and r.source == "hr" else None
+
+
 @router.get("/overview", response_model=S.SelfOverview)
 def my_overview(p: Principal = Depends(require("self.view")), db: Session = Depends(get_db)) -> S.SelfOverview:
     """Leave balances, air ticket, last and next leave, all the employee's leaves and the types they can apply for."""
@@ -159,6 +165,8 @@ def my_overview(p: Principal = Depends(require("self.view")), db: Session = Depe
     return S.SelfOverview(
         summary=emp_svc.summary(db, e, True),
         leaves=_my_leaves(db, e),
+        leave_salary=_asked_by_hr(db, e),
+        leave_salary_eligible=e.leave_salary_eligible,
         leave_types=list_leave_types(False, p, db),
         can_apply=e.status == "active",
     )
@@ -232,7 +240,7 @@ def apply_for_leave(
     )
     if notice:
         raise invalid(notice, {"field": "startDate"})
-    leave_svc.check_required(body.model_dump())
+    leave_svc.check_required(body.model_dump(), e)
     leave_svc.check_cover(db, e, body.alternate_employee_id, body.alternate_visit_visa_id)
     lv, warnings = leave_svc.create(db, p, e, _as_leave(e, body), within_balance=True)
     notify.leave_waits(db, lv, leave_svc.open_steps(db, lv))
