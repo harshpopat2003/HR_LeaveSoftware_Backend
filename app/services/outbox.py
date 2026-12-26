@@ -21,6 +21,9 @@ MAX_AGE = timedelta(days=2)
 PAUSE = 0.6  # seconds between two emails: Resend takes a few requests per second
 
 
+IN_LIST = "in_list"  # EmailQueue.step of a row that is no email of its own, see claim()
+
+
 def queue(
     db: Session,
     to: str,
@@ -48,6 +51,18 @@ def queue(
             next_try_at=now,
             created_at=now,
         )
+        .on_conflict_do_nothing(index_elements=["once_key"])
+        .returning(EmailQueue.id)
+    )
+    return row is not None
+
+
+def claim(db: Session, to: str, kind: str, leave_id: int, once: str) -> bool:
+    """Notes that this person is told about this leave in an email that names several leaves; the email itself is
+    queued apart. False when they were told already."""
+    row = db.scalar(
+        insert(EmailQueue)
+        .values(to_address=to, subject="", kind=kind, once_key=once, leave_id=leave_id, step=IN_LIST, status="sent")
         .on_conflict_do_nothing(index_elements=["once_key"])
         .returning(EmailQueue.id)
     )

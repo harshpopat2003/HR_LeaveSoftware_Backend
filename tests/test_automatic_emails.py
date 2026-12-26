@@ -425,9 +425,44 @@ def test_passport_release_on_saturday_for_monday(client: TestClient, db: Session
         )
     db.flush()
     assert notify.queue_passport_release(db, saturday - timedelta(hours=1)) == 0
-    assert notify.queue_passport_release(db, saturday) == 2
-    texts = [m.text for m in db.scalars(select(EmailQueue).order_by(EmailQueue.id))]
-    assert "starts tomorrow, Sunday 29 Nov 2026" in texts[0] and "closed on Sunday" not in texts[0]
-    assert "starts in 2 days, Monday 30 Nov 2026" in texts[1] and "release it today" in texts[1]
+    # S, 2026-12-26: Sunday's and Monday's in one email
+    assert notify.queue_passport_release(db, saturday) == 1
+    mail = db.scalar(select(EmailQueue).where(EmailQueue.status == "waiting"))
+    assert mail is not None and mail.subject.startswith("Release 2 passports today: ")
+    assert "Leave starts tomorrow, Sunday 29 Nov 2026" in mail.text and "closed on Sunday" in mail.text
+    assert mail.text.index("Sunday 29 Nov") < mail.text.index("Leave starts in 2 days, Monday 30 Nov 2026")
     assert notify.queue_passport_release(db, saturday + timedelta(days=1)) == 0  # nothing on Sunday
     assert notify.queue_passport_release(db, MONDAY_8) == 1  # Tuesday's
+
+
+def test_one_passport_email_for_everyone(client: TestClient, db: Session, people, sent) -> None:
+    """S, 2026-12-26: two or three people leaving on the same day are in one email, each with a link to the leave."""
+    annual = db.scalar(select(LeaveType.id).where(LeaveType.code == "annual"))
+    db.execute(update(LeaveRequest).values(status="cancelled"))
+    first = MONDAY_8.date() + timedelta(days=1)
+
+    def leave(e: Employee) -> LeaveRequest:
+        lv = LeaveRequest(
+            employee_id=e.id, leave_type_id=annual, start_date=first, end_date=first + timedelta(days=4), days=5,
+            status="approved",
+        )  # fmt: skip
+        db.add(lv)
+        db.flush()
+        return lv
+
+    *three, late = _free_employees(db, 4)
+    leaves = [leave(e) for e in three]
+    assert notify.queue_passport_release(db, MONDAY_8) == 1
+    assert outbox.send_due(db, pause=0) == 1  # the notes about who was in it are not sent
+    mail = sent[0][1]
+    assert mail.subject.startswith("Release 3 passports today") and "closed on Sunday" not in mail.text
+    for e, lv in zip(three, leaves, strict=True):
+        assert e.emp_no in mail.text and e.emp_no in mail.html
+        assert f"/leaves/{lv.ref}" in mail.text and f"/leaves/{lv.ref}" in mail.html
+    # nobody twice, and someone approved later alone
+    assert notify.queue_passport_release(db, MONDAY_8 + timedelta(minutes=5)) == 0
+    leave(late)
+    assert notify.queue_passport_release(db, MONDAY_8 + timedelta(hours=1)) == 1
+    assert outbox.send_due(db, pause=0) == 1
+    assert "Release the passport of" in sent[1][1].text and late.emp_no in sent[1][1].text
+    assert three[0].emp_no not in sent[1][1].text

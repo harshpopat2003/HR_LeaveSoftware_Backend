@@ -321,10 +321,10 @@ def passport_day(start: date) -> date:
 
 
 def queue_passport_release(db: Session, now: datetime | None = None) -> int:
-    """From 8 AM on the last open day before an approved leave starts: one email about it to everyone in HR who may
-    see the employee. A leave approved later than that, up to its first day, is still told, right after the approval.
-    Not when the release date is already filled in, nor when the company does not have the passport (No on
-    the employee)."""
+    """From 8 AM on the last open day before an approved leave starts: one email to each HR login, with everyone
+    they may see who is due (S, 2026-12-26). A leave approved later than that, up to its first day, is still told,
+    right after the approval. Not when the release date is already filled in, nor when the company does not have the
+    passport (No on the employee)."""
     local = (now or now_utc()).astimezone(ZoneInfo(get_settings().timezone))
     day = local.date()
     told_until = day if local.hour >= PASSPORT_HOUR else day - timedelta(days=1)
@@ -347,18 +347,24 @@ def queue_passport_release(db: Session, now: datetime | None = None) -> int:
     s = get_settings()
     asked = select(EmailQueue.once_key).where(EmailQueue.leave_id.in_([lv.id for lv in going]))
     done = {k for k in db.scalars(asked) if k}
-    people = [(u, principal_for(u)) for u in _hr_logins(db) if address(u)]
     n = 0
-    for lv in going:
-        e = lv.employee
-        for u, p in people:
+    for u in _hr_logins(db):
+        to, p = address(u), principal_for(u)
+        if not to:
+            continue
+        lines = []
+        for lv in going:
+            e = lv.employee
             once = f"passport:{lv.id}:{lv.start_date}:{u.id}"
-            if once in done or not p.sees_person(e):
+            if once in done or not p.sees_person(e) or not outbox.claim(db, to, "passport_release", lv.id, once):
                 continue
-            mail = T.passport_release(
-                e.full_name, e.emp_no, _works_as(e), _facts(lv), (lv.start_date - day).days,
-                _url(f"/leaves/{lv.ref}"), s.app_url, s.email_reply_to,
+            lines.append(
+                T.PassportLine(
+                    e.full_name, e.emp_no, _works_as(e), _facts(lv), (lv.start_date - day).days,
+                    _url(f"/leaves/{lv.ref}"),
+                )
             )  # fmt: skip
-            if outbox.queue(db, address(u), mail, "passport_release", leave_id=lv.id, once=once):
-                n += 1
+        if lines:
+            outbox.queue(db, to, T.passports_release(lines, s.app_url, s.email_reply_to), "passport_release")
+            n += 1
     return n

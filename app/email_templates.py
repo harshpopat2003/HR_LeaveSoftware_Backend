@@ -507,6 +507,66 @@ def passport_release(
     return Email(subject, _layout(app_url, "Passport release", pre, body, reply_to, why), text)
 
 
+@dataclass
+class PassportLine:
+    """One person whose passport HR hands out."""
+
+    person: str
+    emp_no: str
+    work: str
+    leave: LeaveFacts
+    days: int  # until the leave starts, see passport_release
+    link: str
+
+
+def _passport_row(x: PassportLine) -> str:
+    return f"""<tr>
+<td class="rule" style="padding:12px 16px 12px 0;border-top:1px solid {LINE};vertical-align:top;font-family:{FONT};">
+<div class="ink" style="font-size:15px;line-height:24px;font-weight:600;color:{INK};{WRAP}">\
+{escape(tidy_name(x.person))}</div>
+<div class="muted" style="font-size:13px;line-height:20px;color:{MUTED};{WRAP}">\
+{escape(", ".join(v for v in (x.emp_no, x.work) if v))}</div>
+<div class="ink2" style="margin:4px 0 0 0;font-size:14px;line-height:20px;color:{INK_2};{WRAP}">\
+{escape(f"{x.leave.kind}, {x.leave.dates}")} ({escape(x.leave.length)})</div></td>
+<td class="rule" align="right" width="96" style="width:96px;padding:12px 0;border-top:1px solid {LINE};\
+vertical-align:middle;font-family:{FONT};white-space:nowrap;">
+<a href="{escape(x.link)}" class="link" style="display:inline-block;border:1px solid #cbd0d8;border-radius:8px;\
+padding:9px 12px;font-size:14px;line-height:20px;font-weight:500;color:{NAVY};text-decoration:none;">Open leave</a>\
+</td></tr>"""
+
+
+def passports_release(lines: list[PassportLine], app_url: str, reply_to: str = "") -> Email:
+    """Everyone whose passport is due now in one email (S, 2026-12-26), by the first day of the leave. For one
+    person it is the email above."""
+    if len(lines) == 1:
+        x = lines[0]
+        return passport_release(x.person, x.emp_no, x.work, x.leave, x.days, x.link, app_url, reply_to)
+    title = f"Release {len(lines)} passports today"
+    intro = "The leaves of these people are approved."
+    if any(x.days > 1 for x in lines):
+        intro += " The office is closed on Sunday, so please release the passports today."
+    after = "Once a passport is handed over, open that leave and fill in Passport released."
+    body, text = _title(title) + _para(escape(intro)), f"{title}\n\n{intro}\n"
+    for days in sorted({x.days for x in lines}):
+        group = [x for x in lines if x.days == days]
+        when = {0: "today", 1: "tomorrow"}.get(days, f"in {days} days")
+        head = f"Leave starts {when}, {group[0].leave.first_day} {group[0].leave.first}"
+        body += _heading(head) + f"<table {TABLE}>{''.join(_passport_row(x) for x in group)}</table>"
+        text += f"\n{head}\n" + "".join(
+            f"- {tidy_name(x.person)}, {x.emp_no}: {x.leave.kind}, {x.leave.dates} ({x.leave.length})\n  {x.link}\n"
+            for x in group
+        )
+    names = ", ".join(tidy_name(x.person) for x in lines)
+    return Email(
+        f"{title}: {names}",
+        _layout(
+            app_url, "Passport release", f"{names}.", body + _para(after, 20, 14), reply_to,
+            "You get this email because you work in HR.",
+        ),
+        f"{text}\n{after}\n",
+    )  # fmt: skip
+
+
 # ---------------------------------------------------------------- the weekly email
 @dataclass
 class ExpiryLine:
