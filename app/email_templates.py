@@ -353,7 +353,7 @@ class LeaveFacts:
 @dataclass
 class StepLine:
     label: str  # "Head of department"
-    status: str  # "Approved 22 Dec", "Waiting for you"
+    status: str  # "Approved 22 Dec, 2:17 PM", "Waiting for you"
     state: str  # done | you | later
 
 
@@ -525,21 +525,16 @@ def leave_salary_asked(
     )
 
 
-def leave_salary_answered(
-    person: str, emp_no: str, own: bool, approved: bool, reason: str, link: str, app_url: str, reply_to: str = ""
+def leave_salary_rejected(
+    person: str, emp_no: str, own: bool, reason: str, link: str, app_url: str, reply_to: str = ""
 ) -> Email:
-    """To the person who asked, once Finance has answered. `own`: they asked for themselves on their leave form."""
+    """To the person who asked, when Finance says no. `own`: they asked for themselves on their leave form."""
     person = tidy_name(person)
-    word = "approved" if approved else "not approved"
-    title = f"Your leave salary is {word}" if own else f"Leave salary of {person} is {word}"
-    intro = (
-        "Finance has approved it. It is now waiting to be paid."
-        if approved
-        else "Finance has not approved this leave salary request."
-    )
+    title = "Your leave salary is not approved" if own else f"Leave salary of {person} is not approved"
+    intro = "Finance has not approved this leave salary request."
     about = [] if own else [("Employee", f"{person}, {emp_no}")]
     if reason:
-        about.append(("Note" if approved else "Reason", reason))
+        about.append(("Reason", reason))
     label = "See my leave" if own else "See the request"
     body = _title(title) + _para(escape(intro)) + (_pairs(about) if about else "") + _button(link, label)
     text = f"{title}\n\n{intro}\n\n" + "".join(f"{a}: {b}\n" for a, b in about) + f"\n{label}: {link}\n"

@@ -219,8 +219,8 @@ def approve_leave(
     head = (body.head_kind, body.head_id) if body and body.head_id is not None else None
     lv = svc.approve(db, p, lv, body.note if body else "", body.step if body else None, body, head)
     notify.leave_moved(db, lv, before)
-    if salary is not None and asked and salary.decided_at is not None:
-        notify.leave_salary_answered(db, salary)
+    if salary is not None and asked and salary.status == "rejected":
+        notify.leave_salary_rejected(db, salary)
     db.commit()
     return _out(p, lv)
 

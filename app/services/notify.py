@@ -94,7 +94,9 @@ def _steps(db: Session, lv: LeaveRequest, asked: str, me: heads.Head | None = No
     for step, label, a, head in given:
         if a is not None and a.status == "approved":
             local = a.decided_at.astimezone(ZoneInfo(get_settings().timezone))
-            out.append(T.StepLine(label, f"Approved {local.day} {local:%b}", "done"))
+            out.append(
+                T.StepLine(label, f"Approved {local.day} {local:%b}, {local.hour % 12 or 12}:{local:%M %p}", "done")
+            )
         elif a is not None:
             out.append(T.StepLine(label, "On leave, passed over", "later"))
         elif step == asked and head is me:
@@ -244,17 +246,16 @@ def leave_salary_asked(db: Session, r: LeaveSalaryRequest) -> None:
         outbox.queue(db, a, mail, "leave_salary", step="asked")
 
 
-def leave_salary_answered(db: Session, r: LeaveSalaryRequest) -> None:
-    """The person who asked, HR or the employee, unless they answered it themselves."""
+def leave_salary_rejected(db: Session, r: LeaveSalaryRequest) -> None:
+    """The person who asked, HR or the employee, unless they answered it themselves. No email when it is approved
+    (S, 2026-12-26): the app shows it."""
     u, e, s = r.asker, r.employee, get_settings()
     if u is None or not u.is_active or u.id == r.decided_by:
         return
     own = heads.login_key(u) == heads.key(e)
     office = principal_for(u).can(salary_requests.VIEW) or principal_for(u).can(salary_requests.ASK)
     link = _url("/leave-salary?view=requests") if office and not own else _url("/me/leave" if own else "/me/team")
-    mail = T.leave_salary_answered(
-        e.full_name, e.emp_no, own, r.status == "approved", r.decision_note, link, s.app_url, s.email_reply_to
-    )
+    mail = T.leave_salary_rejected(e.full_name, e.emp_no, own, r.decision_note, link, s.app_url, s.email_reply_to)
     outbox.queue(db, address(u), mail, "leave_salary", leave_id=r.leave_id, step="answered")
 
 

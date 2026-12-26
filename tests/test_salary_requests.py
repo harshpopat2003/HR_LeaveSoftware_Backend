@@ -300,6 +300,21 @@ def test_emails(client: TestClient, db: Session, as_hr, as_finance, emp) -> None
     assert "not approved" in m.subject and "Not due" in m.text and "view=requests" in m.text
 
 
+def test_no_email_when_it_is_approved(client: TestClient, db: Session, as_admin, as_hr, as_finance, emp) -> None:
+    """S, 2026-12-26: not for a request of HR, and not when it is approved with a leave."""
+    db.execute(update(User).where(User.username == "hr1").values(email="hr@example.com"))
+    db.expire_all()
+    e = emp("SPW004")
+    i = ask(client, e, as_hr).json()["id"]
+    assert client.post(f"{ASKED}/{i}/approve", headers=as_finance).status_code == 200
+    client.delete(f"{ASKED}/{i}", headers=as_admin)
+    lv = leave(client, e, as_hr)
+    assert as_finance_leave(client, lv["id"], as_finance, leaveSalary="approved").status_code == 200
+    assert rows(db, e)[0].status == "approved"
+    steps = db.scalars(select(EmailQueue.step).where(EmailQueue.kind == "leave_salary")).all()
+    assert "answered" not in steps
+
+
 def test_employee_sees_only_the_status(client: TestClient, db: Session, as_hr, as_finance, emp, headers_for) -> None:
     e = emp("SPW004")
     role = db.scalar(select(User.role_id).where(User.username == "hr2"))
@@ -326,3 +341,53 @@ def test_activity_log(client: TestClient, as_admin, as_hr, as_finance, emp) -> N
     log = client.get(f"{API}/activity?area=Leave salary", headers=as_admin).json()["items"]
     assert [x["action"] for x in log[:2]] == ["approve", "create"]
     assert all("Leave salary request of SPW004" in x["label"] for x in log[:2])
+
+
+# ---------------------------------------------------------------- the System Administrator deletes one
+def test_only_the_administrator_deletes(client: TestClient, db: Session, as_admin, as_hr, as_finance, emp) -> None:
+    e = emp("SPW004")
+    x = ask(client, e, as_hr).json()
+    assert not x["canDelete"]
+    for who in (as_hr, as_finance):
+        assert client.delete(f"{ASKED}/{x['id']}", headers=who).status_code == 403
+    assert client.get(ASKED, headers=as_admin).json()["items"][0]["canDelete"]
+    assert client.delete(f"{ASKED}/{x['id']}", headers=as_admin).status_code == 204
+    assert rows(db, e) == []
+    assert client.delete(f"{ASKED}/{x['id']}", headers=as_admin).status_code == 404
+    log = client.get(f"{API}/activity?area=Leave salary", headers=as_admin).json()["items"][0]
+    assert log["action"] == "delete" and "Leave salary request of SPW004" in log["label"]
+    assert ask(client, e, as_hr).status_code == 201  # a new one can be made
+
+
+@pytest.mark.parametrize("answer", ["approve", "reject"])
+def test_delete_after_an_answer(client: TestClient, db: Session, as_admin, as_hr, as_finance, emp, answer: str) -> None:
+    e = emp("SPW004")
+    i = ask(client, e, as_hr).json()["id"]
+    assert client.post(f"{ASKED}/{i}/{answer}", json={"note": "Test"}, headers=as_finance).status_code == 200
+    assert client.delete(f"{ASKED}/{i}", headers=as_admin).status_code == 204
+    assert rows(db, e) == []
+
+
+def test_delete_a_paid_one_after_its_payment(client: TestClient, db: Session, as_admin, as_hr, as_finance, emp) -> None:
+    e = emp("SPW004")
+    i = ask(client, e, as_hr).json()["id"]
+    client.post(f"{ASKED}/{i}/approve", headers=as_finance)
+    paid = client.post(f"{ASKED}/{i}/pay", json=PAID, headers=as_finance).json()["paymentId"]
+    assert client.delete(f"{ASKED}/{i}", headers=as_admin).status_code == 409
+    assert db.get(LeaveSalaryPayment, paid) is not None
+    assert client.delete(f"{API}/leave-salary/{paid}", headers=as_admin).status_code == 204
+    assert client.delete(f"{ASKED}/{i}", headers=as_admin).status_code == 204
+    assert rows(db, e) == []
+
+
+def test_delete_one_from_a_leave(client: TestClient, db: Session, as_admin, as_hr, as_finance, emp) -> None:
+    """The leave stays, says No, and Finance is not asked about a leave salary any more."""
+    e = emp("SPW004")
+    lv = leave(client, e, as_hr)
+    assert client.delete(f"{ASKED}/{rows(db, e)[0].id}", headers=as_admin).status_code == 204
+    assert rows(db, e) == []
+    now = client.get(f"{API}/leaves/{lv['id']}", headers=as_hr).json()
+    assert now["status"] == "pending" and now["leaveSalaryRequested"] is False and now["leaveSalary"] is None
+    r = as_finance_leave(client, lv["id"], as_finance)
+    assert r.status_code == 200, r.text
+    assert rows(db, e) == []

@@ -210,7 +210,6 @@ def approve_request(
     db: Session = Depends(get_db),
 ) -> S.LeaveSalaryRequestOut:
     r = svc.answer(db, p, svc.get(db, p, request_id), "approved", body.note if body else "")
-    notify.leave_salary_answered(db, r)
     db.commit()
     return svc.out(p, r)
 
@@ -223,7 +222,7 @@ def reject_request(
     db: Session = Depends(get_db),
 ) -> S.LeaveSalaryRequestOut:
     r = svc.answer(db, p, svc.get(db, p, request_id), "rejected", body.note)
-    notify.leave_salary_answered(db, r)
+    notify.leave_salary_rejected(db, r)
     db.commit()
     return svc.out(p, r)
 
@@ -245,6 +244,16 @@ def withdraw_request(
     r = svc.withdraw(db, p, svc.get(db, p, request_id))
     db.commit()
     return svc.out(p, r)
+
+
+@router.delete("/leave-salary-requests/{request_id}", status_code=204)
+def delete_request(
+    request_id: int, p: Principal = Depends(require(svc.ASK)), db: Session = Depends(get_db)
+) -> Response:
+    """Made by mistake: the System Administrator removes it for good."""
+    svc.delete(db, p, svc.get(db, p, request_id))
+    db.commit()
+    return Response(status_code=204)
 
 
 @router.post("/leave-salary-requests/{request_id}/pay", response_model=S.LeaveSalaryRequestOut)

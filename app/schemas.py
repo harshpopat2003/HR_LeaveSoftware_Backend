@@ -1669,6 +1669,7 @@ class LeaveSalaryRequestOut(Camel):
     can_decide: bool
     can_pay: bool
     can_withdraw: bool
+    can_delete: bool  # the System Administrator only
 
 
 # ---------------------------------------------------------------- assets

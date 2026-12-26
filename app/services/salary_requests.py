@@ -73,6 +73,11 @@ def can_withdraw(p: Principal, r: LeaveSalaryRequest) -> bool:
     return r.status == "waiting" and r.source == "hr" and p.can(ASK)
 
 
+def can_delete(p: Principal, r: LeaveSalaryRequest) -> bool:
+    """A paid one has its payment on record: that is deleted first, which opens the request again."""
+    return p.is_admin and r.status != "paid"
+
+
 def _must_handle(p: Principal, r: LeaveSalaryRequest) -> None:
     if not handles(p, r):
         raise forbidden(
@@ -156,6 +161,31 @@ def withdraw(db: Session, p: Principal, r: LeaveSalaryRequest) -> LeaveSalaryReq
         raise conflict("Only a request made by HR that still waits for Finance can be withdrawn.")
     _close(db, p, r, "Withdrawn by HR")
     return r
+
+
+def delete(db: Session, p: Principal, r: LeaveSalaryRequest) -> None:
+    """Made by mistake or as a test: the request is gone everywhere (S, 2026-12-26). Only the activity log, which only
+    the System Administrator opens, still says who deleted it. A leave that asked for it says No from now on."""
+    if not p.is_admin:
+        raise forbidden("Only the System Administrator can delete a leave salary request.")
+    if r.status == "paid":
+        raise conflict("This leave salary is paid. Delete the payment first, then the request.")
+    lv = r.leave
+    company = r.employee.company_id
+    audit.record(db, p.id, "delete", "leave_salary_request", r.id, company, before=audit.snap(r))
+    db.delete(r)
+    db.flush()
+    if lv is None:
+        return
+    db.refresh(lv, ["salary_requests"])
+    if lv.salary_requests or not lv.leave_salary_requested:
+        return
+    before = audit.snap(lv)
+    lv.leave_salary_requested, lv.updated_by = False, p.id
+    db.flush()
+    audit.record(
+        db, p.id, "update", "leave_request", lv.id, lv.employee.company_id, before=before, after=audit.snap(lv)
+    )
 
 
 def pay(db: Session, p: Principal, r: LeaveSalaryRequest, body: S.LeaveSalaryPayIn) -> LeaveSalaryRequest:
@@ -296,6 +326,7 @@ def out(p: Principal, r: LeaveSalaryRequest) -> S.LeaveSalaryRequestOut:
         can_decide=can_decide(p, r),
         can_pay=r.status == "approved" and handles(p, r),
         can_withdraw=can_withdraw(p, r),
+        can_delete=can_delete(p, r),
     )
 
 
